@@ -81,7 +81,7 @@ export const STATUS_LABEL = {
   blocked: 'Blocked upstream',
   paused: 'Paused',
 };
-export const BEAT_STATUS = { 0: 'down', 1: 'up', 2: 'pending', 4: 'blocked' };
+export const BEAT_STATUS = { 0: 'down', 1: 'up', 2: 'pending', 3: 'paused', 4: 'blocked' }; // 3: a pause, only in event lists
 
 export const TYPE_LABEL = {
   group: 'Group',
@@ -109,6 +109,18 @@ export function fmtAgo(t) {
   if (s < 3600) return `${Math.round(s / 60)}m ago`;
   if (s < 86400) return `${Math.round(s / 3600)}h ago`;
   return `${Math.round(s / 86400)}d ago`;
+}
+
+// A duration as its two largest units: 35s, 12m, 3h 5m, 39d 6h.
+export function fmtFor(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m`;
+  const hr = Math.floor(m / 60);
+  if (hr < 24) return m % 60 ? `${hr}h ${m % 60}m` : `${hr}h`;
+  const d = Math.floor(hr / 24);
+  return hr % 24 ? `${d}d ${hr % 24}h` : `${d}d`;
 }
 
 export function fmtPct(v) {

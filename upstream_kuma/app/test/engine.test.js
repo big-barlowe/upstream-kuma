@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Store } from '../src/db.js';
 import { Engine } from '../src/engine.js';
 import { Graph } from '../src/graph.js';
-import { UP, DOWN, BLOCKED, PENDING } from '../src/status.js';
+import { UP, DOWN, BLOCKED, PENDING, PAUSED } from '../src/status.js';
 
 // Builds the hierarchy from the README:
 //   WAN
@@ -460,4 +460,60 @@ test('old heartbeats are pruned in batches', async () => {
   assert.equal(store.pruneHeartbeats(10, 5), 5);
   assert.equal(store.pruneHeartbeats(10, 5), 0);
   assert.equal(store.recentHeartbeats(id, 100).length, 2);
+});
+
+test('how long a monitor has been in its status, and pausing as an event', async () => {
+  const t = setup();
+  await t.engine.start();
+  await t.engine.idle();
+  const snap = (name) => t.engine.snapshot().monitors.find((m) => m.id === t.ids[name]);
+  const start = snap('Host 2').since;
+  assert.ok(start);
+  // still up later: the same "since"
+  t.advance(60_000);
+  await t.engine.check(t.ids['Host 2']);
+  assert.equal(snap('Host 2').since, start);
+  // down: since moves to when it went down
+  t.results['Host 2'] = false;
+  t.advance(60_000);
+  await t.engine.check(t.ids['Host 2']);
+  await t.engine.idle();
+  const downAt = snap('Host 2').since;
+  assert.equal(snap('Host 2').status, 'down');
+  assert.ok(downAt > start);
+  const alerts = t.alerts.length;
+
+  // paused: an event, and "paused since"
+  t.advance(60_000);
+  t.store.updateMonitor(t.ids['Host 2'], { active: false });
+  t.engine.reload([t.ids['Host 2']], { by: 'abarlowe' });
+  await t.engine.idle();
+  const pausedAt = snap('Host 2').since;
+  assert.equal(snap('Host 2').status, 'paused');
+  assert.ok(pausedAt > downAt);
+  const events = () => t.store.importantHeartbeats(t.ids['Host 2'], 10).map((e) => [e.status, e.msg]);
+  assert.deepEqual(events().slice(0, 2), [[PAUSED, 'Paused by abarlowe'], [DOWN, 'timeout']]);
+  // the beats and the engine's own status leave the pause out
+  assert.equal(t.status('Host 2'), DOWN);
+  assert.ok(t.store.recentHeartbeats(t.ids['Host 2'], 50).every((b) => b.status !== PAUSED));
+
+  // resumed, still down: the result is an event again, and no second down alert
+  t.advance(60_000);
+  t.store.updateMonitor(t.ids['Host 2'], { active: true });
+  t.engine.reload([t.ids['Host 2']]);
+  await t.engine.idle();
+  assert.deepEqual(events()[0], [DOWN, 'timeout']);
+  assert.equal(snap('Host 2').since, t.engine.now());
+  assert.equal(t.alerts.length, alerts);
+
+  // after a restart, "since" comes back from the log
+  const again = new Engine({ store: t.store, checkers: {}, notify: async () => [], now: () => t.engine.now(), schedule: () => null, cancel: () => {} });
+  again.reload();
+  const m = again.snapshot().monitors.find((x) => x.id === t.ids['Host 2']);
+  assert.equal(m.since, snap('Host 2').since);
+  t.store.updateMonitor(t.ids['Service 1'], { active: false });
+  again.reload([]);
+  const fresh = new Engine({ store: t.store, checkers: {}, notify: async () => [], now: () => t.engine.now(), schedule: () => null, cancel: () => {} });
+  fresh.reload();
+  assert.equal(fresh.snapshot().monitors.find((x) => x.id === t.ids['Service 1']).since, t.engine.now());
 });

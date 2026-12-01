@@ -9,18 +9,11 @@ import { parseTagExpr, exprName } from './filter.js';
 import { ruleTagTest, ruleProblem, SEVERITIES } from './rules.js';
 import { renderNotificationForm } from './forms.js';
 import { renderProblemsSection, sevBadge, PROBLEM_KINDS, takeDraftDefinition } from './problems.js';
+import { actionIcon as icon } from './icons.js';
 
 export { PROBLEM_KINDS };
 
-// Row action icons (24x24, stroked). Not in icons.js's GLYPHS, which are
-// monitor icons.
-const ACTION_ICONS = {
-  edit: ['M4 20h4L19 9l-4-4L4 16z', 'M13.5 6.5l4 4'],
-  trash: ['M4 7h16', 'M9.5 7V4.5h5V7', 'M6.5 7l1 13h9l1-13', 'M10 11v5.5M14 11v5.5'],
-  close: ['M6 6l12 12M18 6L6 18'],
-};
-const actionIcon = (name) => svg('svg', { viewBox: '0 0 24 24', width: 15, height: 15, 'aria-hidden': 'true' },
-  ACTION_ICONS[name].map((d) => svg('path', { d })));
+const actionIcon = (name) => icon(name, 15);
 
 // `state` is app.js's polled state (tags, monitors with their tag ids).
 export async function renderNotifications(main, { state, editing: addingChannel = false }) {

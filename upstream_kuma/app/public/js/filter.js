@@ -6,6 +6,9 @@
 // & binds tighter than |. Tag names are matched case-insensitively and may
 // contain spaces (`Server room & Camera`); put a name in double quotes if it
 // contains one of the symbols above or is one of the words and/or/not.
+// Where the caller allows it (Flows' filter), `type:snmp` matches monitors
+// of that type (a tag with that exact name wins). Elsewhere it is an error,
+// so a rule or a scope never quietly matches differently from how it reads.
 // A "(" still open at the very end is closed for you, so clicking through
 // `Wifi & ( Cabin | Home` works. No imports, so the tests can load it under
 // Node.
@@ -39,9 +42,10 @@ function tokenize(text) {
 }
 
 // Returns null for an empty expression, { error } if it doesn't parse, or
-// { test(tagIds), unclosed } where tagIds are a monitor's tag ids and
-// `unclosed` counts the brackets left open at the end.
-export function parseTagExpr(text, tags) {
+// { test(tagIds, type), unclosed } where tagIds are a monitor's tag ids, type
+// its type, and `unclosed` counts the brackets left open at the end.
+// `types`: the monitor type keys `type:` may name (none = not allowed).
+export function parseTagExpr(text, tags, { types = null } = {}) {
   const tokens = tokenize(String(text ?? ''));
   if (!tokens.length) return null;
   const byName = new Map(tags.map((t) => [t.name.toLowerCase(), t.id]));
@@ -68,8 +72,15 @@ export function parseTagExpr(text, tags) {
     if (t.op) fail(`Expected a tag name before "${t.op}"`);
     if (!t.name) fail('Empty quotes');
     const id = byName.get(t.name.toLowerCase());
-    if (id == null) fail(`No tag called "${t.name}"`);
-    return { tag: id };
+    if (id != null) return { tag: id };
+    const type = !t.quoted && /^type\s*:\s*(.*)$/i.exec(t.name);
+    if (type) {
+      if (!types) fail('Monitor types can only be filtered on in Flows and the monitor list');
+      const key = type[1].trim().toLowerCase().replace(/[\s-]+/g, '_');
+      if (!types.includes(key)) fail(`No monitor type "${type[1].trim()}" (${types.map((x) => `type:${x}`).join(', ')})`);
+      return { type: key };
+    }
+    fail(`No tag called "${t.name}"`);
   };
   const and = () => {
     const args = [atom()];
@@ -95,13 +106,14 @@ export function parseTagExpr(text, tags) {
   } catch (err) {
     return { error: err.message };
   }
-  const evaluate = (node, has) => {
+  const evaluate = (node, has, type) => {
     if (node.tag != null) return has.has(node.tag);
-    if (node.not) return !evaluate(node.not, has);
-    if (node.and) return node.and.every((n) => evaluate(n, has));
-    return node.or.some((n) => evaluate(n, has));
+    if (node.type != null) return type === node.type;
+    if (node.not) return !evaluate(node.not, has, type);
+    if (node.and) return node.and.every((n) => evaluate(n, has, type));
+    return node.or.some((n) => evaluate(n, has, type));
   };
-  return { test: (tagIds) => evaluate(tree, new Set(tagIds)), unclosed };
+  return { test: (tagIds, type) => evaluate(tree, new Set(tagIds), type), unclosed };
 }
 
 // A tag name as it should be written in an expression.

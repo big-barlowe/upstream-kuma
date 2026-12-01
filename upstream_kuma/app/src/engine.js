@@ -1,5 +1,5 @@
 import { Graph } from './graph.js';
-import { DOWN, UP, PENDING, BLOCKED, STATUS_NAMES } from './status.js';
+import { DOWN, UP, PENDING, BLOCKED, PAUSED, STATUS_NAMES } from './status.js';
 import { log } from './config.js';
 import { matchRules, SEVERITIES } from '../public/js/rules.js';
 import { evaluate, inScope, probeOids } from './problems.js';
@@ -109,7 +109,8 @@ export class Engine {
 
   // Re-read monitors and edges after any configuration change. `changed`
   // monitors are re-evaluated straight away (their gate may have moved).
-  reload(changed = []) {
+  // `by`: who made the change, named in the events it logs ("Paused by …").
+  reload(changed = [], { by = null } = {}) {
     const list = this.store.listMonitors();
     const fresh = new Map(list.map((m) => [m.id, m]));
     const added = [];
@@ -137,10 +138,28 @@ export class Engine {
         push: null,
         beats: beats.map((b) => [b.time, b.status, b.ping]),
         hours: [], // [hour, up, down, pingSum, pingN] for the last 24h, oldest first
+        since: null, // when its current status began ("up for 3d")
+        pausedAt: null, // when it was paused
+        afterPause: false, // resumed: log the first check's result as an event
       });
       added.push(m.id);
     }
     this.#loadHours(added);
+    this.#loadSince(added);
+    // Pausing logs an event; resuming makes the next check's result one.
+    for (const m of list) {
+      const was = this.monitors.get(m.id);
+      if (!was || was.active === m.active) continue;
+      const rt = this.runtime.get(m.id);
+      if (!m.active) {
+        rt.pausedAt = this.now();
+        this.store.addHeartbeat({ monitorId: m.id, status: PAUSED, time: rt.pausedAt, ping: null, msg: by ? `Paused by ${by}` : 'Paused', important: true });
+      } else {
+        rt.pausedAt = null;
+        rt.since = null;
+        rt.afterPause = true;
+      }
+    }
     this.monitors = fresh;
     if (!this.pstate) this.pstate = new Map(this.store.listProblemState().map((x) => [`${x.problemId}:${x.monitorId}`, { ...x, hits: 0 }]));
     for (const [key, x] of this.pstate) if (!fresh.has(x.monitorId)) this.pstate.delete(key);
@@ -385,6 +404,12 @@ export class Engine {
   #record(m, status, result, important) {
     const rt = this.runtime.get(m.id);
     const time = this.now();
+    if (status !== rt.status || rt.since == null) rt.since = time;
+    // the first real result after a resume goes in the events, after "Paused"
+    if (rt.afterPause && status !== PENDING) {
+      important = true;
+      rt.afterPause = false;
+    }
     const ping = status === UP ? result.ping ?? null : null;
     this.store.addHeartbeat({ monitorId: m.id, status, time, ping, msg: result.msg ?? '', important });
     rt.status = status;
@@ -808,6 +833,21 @@ export class Engine {
     return s;
   }
 
+  // When each monitor's current status began, from the log: its last status
+  // change if that's the status it's in now, and when it was paused.
+  #loadSince(ids) {
+    if (!ids.length) return;
+    const wanted = new Set(ids);
+    const parts = ids.length > 20 ? [this.store.lastChanges()] : ids.map((id) => this.store.lastChanges(id));
+    for (const { changed, paused } of parts) {
+      for (const r of changed) {
+        const rt = wanted.has(r.id) && this.runtime.get(r.id);
+        if (rt && r.status === rt.status) rt.since = r.time;
+      }
+      for (const r of paused) if (wanted.has(r.id)) this.runtime.get(r.id).pausedAt = r.time;
+    }
+  }
+
   // The 24h uptime comes from hourly counts kept in memory: read from the
   // heartbeats once per monitor, then counted as beats are recorded.
   #loadHours(ids) {
@@ -863,6 +903,8 @@ export class Engine {
         parents: this.graph.parentsOf(m.id),
         children: this.graph.childrenOf(m.id),
         status: this.displayStatus(m.id, memo),
+        // when that status began (a group's comes from its contents: none)
+        since: !m.active ? rt.pausedAt : m.type === 'group' ? null : rt.since,
         msg: rt.msg,
         ping: rt.ping,
         lastCheck: rt.lastCheck,

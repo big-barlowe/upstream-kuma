@@ -1,8 +1,8 @@
-import { api, h, svg, toast, modal, confirmDialog, storage, store, STATUS_LABEL, BEAT_STATUS, TYPE_LABEL, fmtTime, fmtAgo, fmtPct, fmtMs, fill, session } from './util.js';
+import { api, h, svg, toast, modal, confirmDialog, storage, store, STATUS_LABEL, BEAT_STATUS, TYPE_LABEL, fmtTime, fmtAgo, fmtFor, fmtPct, fmtMs, fill, session } from './util.js';
 import { FlowView, lineage, SOURCE, sourceMark } from './flow.js';
-import { iconEl } from './icons.js';
-import { heartbeatBar, responseChart } from './chart.js';
-import { renderMonitorForm, iconChooser } from './forms.js';
+import { iconEl, actionIcon } from './icons.js';
+import { heartbeatBar, zoomableChart } from './chart.js';
+import { renderMonitorForm, iconChooser, field, TYPE_FIELDS } from './forms.js';
 import { renderNotifications } from './notifications.js';
 import { tagPill, colorPicker, newTagDialog, matchIcon, matchToggle, tagExprEditor, TAG_MATCH, tagIconView } from './tags.js';
 import { parseTagExpr, exprName } from './filter.js';
@@ -16,6 +16,7 @@ const $ = (sel) => document.querySelector(sel);
 const state = { version: 0, monitors: [], byId: new Map(), tags: [], tagById: new Map(), loaded: false };
 const ui = {
   editMode: false,
+  statusFilter: null, // a stat tile on Flows: only monitors in that status (one at a time)
   search: '',
   collapsed: new Set(storage('collapsed', [])),
   flatList: storage('flatList', false), // list: alphabetical, without the hierarchy (the valve)
@@ -50,16 +51,26 @@ const tagsOf = (m) => m.tags.map((t) => state.tagById.get(t)).filter(Boolean);
 // With a tag filter: the monitors carrying any (or all) of the tags
 // (`match`), plus everything above them (`show`) so the hierarchy still
 // reads. null = no filter.
+// The advanced filter may name monitor types too (`type:snmp`).
+const FILTER_TYPES = Object.keys(TYPE_LABEL);
+const filterExpr = (text) => parseTagExpr(text, state.tags, { types: FILTER_TYPES });
+
+// What the list, Flows and Recent events show: the tag filter (pills or an
+// expression) and the status filter (a stat tile on Flows), both if set.
 function filterView() {
-  let hit;
+  let tagHit = null;
   if (ui.tagExpr) {
-    const expr = parseTagExpr(ui.tagExpr, state.tags);
-    if (!expr?.test) return null; // a broken expression (e.g. a tag was renamed) filters nothing
-    hit = (m) => expr.test(m.tags);
+    const expr = filterExpr(ui.tagExpr);
+    // a broken expression (e.g. a tag was renamed) filters nothing
+    if (expr?.test) tagHit = (m) => expr.test(m.tags, m.type);
   } else if (ui.tagFilter.size) {
     const wanted = [...ui.tagFilter];
-    hit = ui.tagMatch === 'all' ? (m) => wanted.every((t) => m.tags.includes(t)) : (m) => m.tags.some((t) => ui.tagFilter.has(t));
-  } else return null;
+    tagHit = ui.tagMatch === 'all' ? (m) => wanted.every((t) => m.tags.includes(t)) : (m) => m.tags.some((t) => ui.tagFilter.has(t));
+  }
+  const st = ui.statusFilter;
+  if (!tagHit && !st) return null;
+  // groups, like the counts, aren't counted by status (they show as context)
+  const hit = (m) => (!st || (m.type !== 'group' && m.status === st)) && (!tagHit || tagHit(m));
   const match = new Set(state.monitors.filter(hit).map((m) => m.id));
   const show = new Set(match);
   const queue = [...match];
@@ -72,6 +83,15 @@ function filterView() {
     }
   }
   return { match, show };
+}
+
+const filterTagsOn = () => Boolean(ui.tagExpr || ui.tagFilter.size);
+
+// One status at a time; the same one again clears it.
+function setStatusFilter(status) {
+  ui.statusFilter = ui.statusFilter === status ? null : status;
+  selectionChanged();
+  renderSummary(); // the phone's counts show it too
 }
 
 function setTagFilter(ids, match = ui.tagMatch) {
@@ -236,11 +256,30 @@ function renderSummary() {
   const text = c.down
     ? `${c.down} down${c.blocked ? ` · ${c.blocked} blocked` : ''}`
     : c.pending ? `${c.pending} pending` : state.monitors.length ? 'All flowing' : 'No monitors yet';
-  fill(el, h('span', { class: `dot ${tone}` }), text);
-  el.className = `summary ${tone}`;
+  // A link to Alerts (what's down and what was sent), with an arrow saying so.
+  const linked = state.monitors.length > 0;
+  fill(el, h('span', { class: `dot ${tone}` }), text, linked ? actionIcon('go-to', 14) : null);
+  el.className = `summary ${tone}${linked ? ' go' : ''}`;
+  if (linked) {
+    el.href = '#/alerts';
+    el.title = 'Open Alerts';
+  } else {
+    el.removeAttribute('href');
+    el.removeAttribute('title');
+  }
   // Phones: the counts across the top, and unresolved problems on Alerts.
+  // filters too, as on Flows (which they open)
   fill($('#phone-stats'), [['up', 'Up'], ['down', 'Down'], ['blocked', 'Blocked'], ['pending', 'Pending']].map(([k, label]) =>
-    h('div', { class: `pstat ${k}${c[k] ? ' some' : ''}` },
+    h('button', {
+      type: 'button',
+      class: `pstat ${k}${c[k] ? ' some' : ''}${ui.statusFilter === k ? ' on' : ''}`,
+      'aria-pressed': String(ui.statusFilter === k),
+      disabled: !c[k] && ui.statusFilter !== k,
+      onclick: () => {
+        setStatusFilter(k);
+        if (ui.route?.name !== 'dashboard') go('#/');
+      },
+    },
       h('b', null, c[k]),
       h('span', null, h('span', { class: `dot ${k}` }), label))));
   const open = state.open?.length ?? 0;
@@ -287,6 +326,16 @@ function rowState(m) {
   return `${m.status}|${m.beats.at(-1)?.[0]}|${m.uptime24}|${active}|${ui.selected.has(m.id)}|${treeView && !treeView.match.has(m.id)}|${m.issues?.map((i) => i.value).join()}`;
 }
 
+// The list's uptime: tenths, rounded down (99.96% is not 100%), so the
+// column stays narrow and every row's heartbeats line up. The row's tooltip
+// has the exact figure.
+function listPct(v) {
+  if (v == null) return '';
+  if (v >= 1) return '100%';
+  if (v <= 0) return '0%';
+  return `${(Math.floor(v * 1000) / 10).toFixed(1)}%`;
+}
+
 function refreshRows() {
   for (const r of listShown.rows) {
     const m = state.byId.get(r.id);
@@ -302,7 +351,7 @@ function refreshRows() {
     }
     r.el.querySelector('.beats')?.replaceWith(heartbeatBar(m.beats, 10, { compact: true }));
     const pct = r.el.querySelector('.pct');
-    if (pct) pct.textContent = m.uptime24 == null ? '' : fmtPct(m.uptime24).replace('.00', '');
+    if (pct) pct.textContent = listPct(m.uptime24);
     const meta = r.el.querySelector('.row-meta');
     if (meta && m.type !== 'group') meta.title = m.uptime24 == null ? '' : `Uptime (24h): ${fmtPct(m.uptime24)}`;
     const sev = r.el.querySelector('.sev-mark');
@@ -355,6 +404,12 @@ function fitBeats() {
 
 function drawTreeTools() {
   renderTagFilter();
+  // the status filter (set on Flows) narrows the list too: say so
+  const sf = $('#status-filter');
+  sf.hidden = !ui.statusFilter;
+  fill(sf, ui.statusFilter ? h('span', { class: 'status-chip' },
+    h('span', { class: `dot ${ui.statusFilter}` }), `Only ${STATUS_LABEL[ui.statusFilter].toLowerCase()}`,
+    h('button', { type: 'button', class: 'chip-x', 'aria-label': 'Show every status', title: 'Show every status', onclick: () => setStatusFilter(ui.statusFilter) }, '×')) : null);
   renderTreeSelect();
   $('#tree-tools').classList.toggle('editing', ui.editMode);
   $('#edit-toggle').textContent = ui.editMode ? 'Done' : 'Edit';
@@ -392,7 +447,7 @@ function drawTree(vis) {
   }
 
   if (vis && !vis.match.size) {
-    fill(host, h('p', { class: 'muted pad' }, ui.tagExpr ? 'No monitors match this filter.' : ['No monitors have ', ui.tagFilter.size > 1 ? `${ui.tagMatch} of these tags.` : 'this tag.']));
+    fill(host, h('p', { class: 'muted pad' }, ui.statusFilter ? `No ${filterTagsOn() ? 'filtered ' : ''}monitors are ${STATUS_LABEL[ui.statusFilter].toLowerCase()} right now.` : ui.tagExpr ? 'No monitors match this filter.' : ['No monitors have ', ui.tagFilter.size > 1 ? `${ui.tagMatch} of these tags.` : 'this tag.']));
     return;
   }
 
@@ -436,7 +491,7 @@ function tagFilterControls(box, where) {
   if (ui.exprOpen === where) return exprEditor(box);
   const label = where === 'side' ? h('span', { class: 'tag-filter-label' }, 'Tags') : null;
   if (ui.tagExpr) {
-    const expr = parseTagExpr(ui.tagExpr, state.tags);
+    const expr = filterExpr(ui.tagExpr);
     return fill(box,
       label,
       h('span', { class: `expr-chip${expr?.error ? ' bad' : ''}`, title: expr?.error ? `Not filtering: ${expr.error}` : 'Advanced filter' },
@@ -464,7 +519,7 @@ function tagFilterControls(box, where) {
     }),
     on && state.tags.length > 1 ? matchToggle(ui.tagMatch, (mode) => setTagFilter(ui.tagFilter, mode)) : null,
     on ? h('button', { class: 'linkish', onclick: () => setTagFilter([]) }, 'Clear') : null,
-    h('button', { class: 'linkish', title: 'Combine tags with and, or and not', onclick: () => openExprEditor(where) }, 'Advanced'),
+    h('button', { class: 'linkish', title: 'Combine tags and monitor types with and, or and not', onclick: () => openExprEditor(where) }, 'Advanced'),
     h('a', { class: 'linkish admin-only', href: '#/settings/tags' }, 'Manage'));
 }
 
@@ -518,7 +573,8 @@ function exprEditor(box) {
   tagExprEditor(box, {
     value: ui.tagExpr || pillsExpr(),
     tags: () => state.tags,
-    describe: (expr) => (expr ? `${state.monitors.filter((m) => expr.test(m.tags)).length} of ${state.monitors.length} monitors match.` : 'Empty: no filter.'),
+    types: FILTER_TYPES.filter((k) => state.monitors.some((m) => m.type === k)).map((key) => ({ key, label: TYPE_LABEL[key] })),
+    describe: (expr) => (expr ? `${state.monitors.filter((m) => expr.test(m.tags, m.type)).length} of ${state.monitors.length} monitors match.` : 'Empty: no filter.'),
     applyLabel: 'Filter',
     onApply: (text) => {
       if (box.id === 'flow-filter-pop') ui.fallsFilter = false;
@@ -663,7 +719,7 @@ function row(m, parentId, path, depth, hasKids) {
     : h('span', { class: 'row-meta', title: m.type === 'group' || m.uptime24 == null ? null : `Uptime (24h): ${fmtPct(m.uptime24)}` },
       m.type === 'group' ? h('span', { class: 'muted small' }, `${m.children.length}`) : [
         heartbeatBar(m.beats, 10, { compact: true }),
-        h('span', { class: 'pct' }, m.uptime24 == null ? '' : fmtPct(m.uptime24).replace('.00', '')),
+        h('span', { class: 'pct' }, listPct(m.uptime24)),
         h('span', { class: `dot meta-dot ${m.status}`, title: STATUS_LABEL[m.status] }),
       ]));
   el.style.setProperty('--depth', depth);
@@ -745,17 +801,65 @@ function moveDialog(set) {
   }]);
 }
 
+// The monitors the list shows: the filter's matches (not the faded
+// ancestors), narrowed by the search.
+function listedIds() {
+  const vis = filterView();
+  const q = ui.search.trim().toLowerCase();
+  return state.monitors.filter((m) => (!vis || vis.match.has(m.id)) && (!q || m.name.toLowerCase().includes(q) || m.target.toLowerCase().includes(q))).map((m) => m.id);
+}
+
+// Whether the selection is exactly what the list shows (select all's "on").
+const allListedSelected = (listed) => listed.length > 0 && listed.length === ui.selected.size && listed.every((id) => ui.selected.has(id));
+
+// Selects exactly what the list shows (clears it when that's selected already).
+function selectAll() {
+  const listed = listedIds();
+  if (allListedSelected(listed)) return setSelection([]);
+  for (const id of listed) ui.selFrom.delete(id); // not picked under one particular parent
+  setSelection(listed);
+}
+
 function renderTreeSelect() {
   const box = $('#tree-select');
   const n = ui.selected.size;
   box.hidden = !n;
-  if (!n) return fill(box);
+  if (!n) {
+    if (menuOpen('sel-tags')) closeMenu();
+    return fill(box);
+  }
+  const sel = [...ui.selected].map((id) => state.byId.get(id)).filter(Boolean);
+  const active = sel.filter((m) => m.active);
+  const listed = listedIds();
+  const checkable = sel.filter((m) => m.active && m.type !== 'group');
   fill(box,
     h('div', { class: 'tree-select-head' },
       h('strong', null, `${n} selected`),
-      ui.editMode ? h('button', { class: 'btn small', onclick: () => moveDialog(selectionSet()) }, 'Move…') : null,
+      allListedSelected(listed) ? null : h('button', { class: 'btn small ghost', onclick: selectAll }, `Select all ${listed.length}`),
       h('button', { class: 'btn small ghost', onclick: () => setSelection([]) }, 'Clear')),
-    h('p', { class: 'muted small' }, ui.editMode ? 'Drag any of them to move them all.' : 'Shift-click to add or remove more. Tag them in Flows, or move them with Edit.'));
+    h('div', { class: 'tree-select-body' },
+    h('div', { class: 'tree-select-actions' },
+      h('button', {
+        class: `btn small${menuOpen('sel-tags') ? ' on' : ''}`,
+        'aria-haspopup': 'menu',
+        'aria-expanded': String(menuOpen('sel-tags')),
+        'data-menu': 'sel-tags',
+        onclick: (e) => tagMenu(e.currentTarget, 'sel-tags', () => [...ui.selected].map((x) => state.byId.get(x)).filter(Boolean)),
+      }, actionIcon('tag', 15), 'Tags'),
+      active.length ? h('button', {
+        class: 'btn small',
+        title: `Pause monitoring ${active.length === n ? 'them' : `the ${active.length} running`}`,
+        onclick: () => bulkSet(sel.map((m) => m.id), { active: false }, `Paused ${active.length === 1 ? active[0].name : `${active.length} monitors`}`),
+      }, actionIcon('pause', 15), 'Pause') : null,
+      active.length < n ? h('button', {
+        class: 'btn small',
+        title: `Resume monitoring the ${n - active.length} paused`,
+        onclick: () => bulkSet(sel.map((m) => m.id), { active: true }, `Resumed ${n - active.length === 1 ? sel.find((m) => !m.active).name : `${n - active.length} monitors`}`),
+      }, actionIcon('play', 15), 'Resume') : null,
+      checkable.length ? h('button', { class: 'btn small', onclick: () => checkMany(checkable) }, actionIcon('refresh', 15), 'Check now') : null,
+      h('button', { class: 'btn small', onclick: () => bulkEditDialog(sel) }, actionIcon('settings', 15), 'Edit settings…'),
+      h('button', { class: 'btn small', onclick: () => moveDialog(selectionSet()) }, 'Move…')),
+    h('p', { class: 'muted small' }, ui.editMode ? 'Drag any of them to move them all.' : 'Shift-click to add or remove more.')));
 }
 
 // ---- layout: list width and pop-out -------------------------------------------
@@ -971,7 +1075,7 @@ function initPhone() {
 // ---- dashboard --------------------------------------------------------------
 
 let flow;
-let eventsCache = { at: 0, version: -1, list: [] };
+let eventsCache = { at: 0, version: -1, key: null, list: [], loading: null };
 
 async function renderDashboard(isUpdate = false) {
   const main = $('#main');
@@ -1025,17 +1129,28 @@ async function renderDashboard(isUpdate = false) {
         h('div', { id: 'flow-select', class: 'flow-select', 'aria-live': 'polite', hidden: true })),
       fallsResizer(),
       h('section', { class: 'card' },
-        h('div', { class: 'card-head' }, h('h2', null, 'Recent events')),
+        h('div', { class: 'card-head' }, h('h2', null, 'Recent events'), h('div', { id: 'dash-events-note' })),
         h('div', { id: 'dash-events' }))));
     paintPopButton($('#falls-pop'), 'falls', 'Flows');
     swipeAway($('#flow-info'), () => setFocus(ui.focus, null));
     swipeAway($('#flow-filter-pop'), closeFallsFilter);
   }
   const c = counts();
+  // Each count is a filter: click to show only those, again to show all.
   fill($('#dash-stats'),
-    ['up', 'down', 'blocked', 'pending', 'paused'].map((k) => h('div', { class: `stat ${k}` },
+    ['up', 'down', 'blocked', 'pending', 'paused'].map((k) => {
+      const on = ui.statusFilter === k;
+      return h('button', {
+        type: 'button',
+        class: `stat ${k} stat-filter${on ? ' on' : ''}${ui.statusFilter && !on ? ' off' : ''}`,
+        'aria-pressed': String(on),
+        disabled: !c[k] && !on,
+        title: on ? 'Show every status again' : `Show only the ${STATUS_LABEL[k].toLowerCase()} monitors`,
+        onclick: () => setStatusFilter(k),
+      },
       h('div', { class: 'stat-num' }, c[k]),
-      h('div', { class: 'stat-label' }, h('span', { class: `dot ${k}` }), STATUS_LABEL[k]))));
+      h('div', { class: 'stat-label' }, h('span', { class: `dot ${k}` }), STATUS_LABEL[k]));
+    }));
 
   const vis = filterView();
   if (ui.focus !== SOURCE && !state.byId.has(ui.focus)) ui.focus = null;
@@ -1055,8 +1170,14 @@ async function renderDashboard(isUpdate = false) {
   renderSelectBar();
   renderInfo();
   fill($('#flow-empty'), state.loaded && state.monitors.length && !shown.length
-    ? h('div', { class: 'empty' }, h('p', null, 'No monitors have the tags you are filtering by.'),
-      h('button', { class: 'btn', onclick: () => setTagFilter([]) }, 'Clear the filter'))
+    ? h('div', { class: 'empty' }, h('p', null, ui.statusFilter ? `No ${filterTagsOn() ? 'filtered ' : ''}monitors are ${STATUS_LABEL[ui.statusFilter].toLowerCase()} right now.` : 'No monitors have the tags you are filtering by.'),
+      h('button', {
+        class: 'btn',
+        onclick: () => {
+          ui.statusFilter = null;
+          setTagFilter([]);
+        },
+      }, 'Clear the filter'))
     : state.loaded && !state.monitors.length && !session.admin
     ? h('div', { class: 'empty' }, h('p', null, 'No monitors to show you yet. An admin picks what your account sees.'))
     : state.loaded && !state.monitors.length
@@ -1065,11 +1186,21 @@ async function renderDashboard(isUpdate = false) {
       h('a', { class: 'btn primary', href: '#/add' }, '+ Add monitor'))
     : '');
 
-  if (eventsCache.version !== state.version && Date.now() - eventsCache.at > 5000) {
-    eventsCache = { at: Date.now(), version: state.version, list: await api('events').catch(() => []) };
+  // With a tag filter, only the events of the monitors it matches.
+  const evKey = vis ? [...vis.match].sort((a, b) => a - b).join(',') : '*';
+  if (eventsCache.key !== evKey || (eventsCache.version !== state.version && Date.now() - eventsCache.at > 5000)) {
+    Object.assign(eventsCache, { at: Date.now(), version: state.version, key: evKey });
+    const load = !vis ? api('events') : vis.match.size ? api('events', { method: 'POST', body: { monitorIds: [...vis.match] } }) : Promise.resolve([]);
+    // a redraw meanwhile waits for the same answer instead of showing the old list
+    eventsCache.loading = load.catch(() => []).then((list) => {
+      if (eventsCache.key === evKey) eventsCache.list = list;
+    });
   }
+  await eventsCache.loading;
+  if (eventsCache.key !== evKey) return; // the filter changed meanwhile
   const events = eventsCache.list.filter((e) => e.status !== 4).slice(0, 15);
-  fill($('#dash-events'), events.length ? eventTable(events, true) : h('p', { class: 'muted' }, 'No events yet.'));
+  fill($('#dash-events-note'), vis ? h('span', { class: 'muted small' }, `for the ${vis.match.size} filtered monitor${vis.match.size === 1 ? '' : 's'}`) : null);
+  fill($('#dash-events'), events.length ? eventTable(events, true) : h('p', { class: 'muted' }, vis ? 'No events for the filtered monitors yet.' : 'No events yet.'));
 }
 
 // Clicking a node traces its lineage; clicking it again shows everything.
@@ -1161,12 +1292,22 @@ function renderFocusBar(vis) {
   const toggleEditor = () => (ui.fallsFilter ? closeFallsFilter() : openFallsFilter());
   const filterChip = vis ? h('span', { class: 'focus-chip filter-chip' },
     h('button', { type: 'button', class: 'filter-edit falls-filter-btn', title: 'Edit the filter', 'aria-expanded': String(ui.fallsFilter), onclick: toggleEditor },
+      ui.statusFilter ? h('span', { class: 'filter-status' }, h('span', { class: `dot ${ui.statusFilter}` }), STATUS_LABEL[ui.statusFilter]) : null,
       ui.tagExpr ? h('code', { class: 'filter-expr' }, ui.tagExpr) : [
         filtered.length > 1 ? h('span', { class: 'filter-match', title: TAG_MATCH[ui.tagMatch].title }, matchIcon(ui.tagMatch)) : null,
         filtered.map((t) => tagPill(t)),
       ],
       h('span', { class: 'muted' }, `${vis.match.size} of ${state.monitors.length}`)),
-    h('button', { class: 'chip-x', 'aria-label': 'Clear the tag filter', title: 'Clear the tag filter', onclick: () => setTagFilter([]) }, '×'))
+    h('button', {
+      class: 'chip-x',
+      'aria-label': 'Clear the filter',
+      title: 'Clear the filter',
+      onclick: () => {
+        ui.statusFilter = null;
+        setTagFilter([]);
+        renderSummary();
+      },
+    }, '×'))
     : state.tags.length ? h('button', {
       type: 'button',
       class: 'btn small ghost falls-filter-btn',
@@ -1228,6 +1369,166 @@ function tickers(root) {
   }
 }
 
+// How long it has been in its status: "for 39d 6h" after the badge (when
+// that's known: a group's status comes from its contents).
+function statusSince(m, size = '') {
+  if (!m.since) return null;
+  return h('span', { class: `status-since ${size}`, title: `${STATUS_LABEL[m.status]} since ${fmtTime(m.since)}` }, `for ${fmtFor(Date.now() - m.since)}`);
+}
+
+// Pause / resume, as a pause or play symbol.
+function pauseButton(m, size = '') {
+  const label = m.active ? `Pause monitoring ${m.name}` : `Resume monitoring ${m.name}`;
+  return h('button', {
+    class: `btn ${size} icon-only`,
+    title: m.active ? 'Pause monitoring' : 'Resume monitoring',
+    'aria-label': label,
+    onclick: () => action(`monitors/${m.id}/${m.active ? 'pause' : 'resume'}`, m.active ? `Paused ${m.name}` : `Resumed ${m.name}`),
+  }, actionIcon(m.active ? 'pause' : 'play', size ? 16 : 18));
+}
+
+const editButton = (m, size = '') => h('a', {
+  class: `btn ${size} icon-only`,
+  href: `#/monitor/${m.id}/edit`,
+  title: 'Edit settings',
+  'aria-label': `Edit ${m.name}`,
+}, actionIcon('edit', size ? 16 : 18));
+
+// A monitor's tags and, for admins, a + that opens a menu of every tag
+// beside it (tick to add, untick to remove, or New tag). `pill(t)`: options
+// for the monitor's own pills.
+function tagLine(m, { cls, pill = () => ({}) }) {
+  const own = tagsOf(m).map((t) => tagPill(t, pill(t)));
+  if (!session.admin) return own.length ? h('div', { class: `tag-line ${cls}` }, own) : null;
+  const key = `tags:${m.id}`;
+  return h('div', { class: `tag-line ${cls}` },
+    own,
+    h('button', {
+      class: `icon-btn tag-add${menuOpen(key) ? ' on' : ''}`,
+      title: 'Add or remove tags',
+      'aria-label': `Tags of ${m.name}`,
+      'aria-haspopup': 'menu',
+      'aria-expanded': String(menuOpen(key)),
+      'data-menu': key,
+      onclick: (e) => tagMenu(e.currentTarget, key, () => [state.byId.get(m.id)].filter(Boolean)),
+    }, actionIcon('plus', 14)));
+}
+
+// ---- the tag menu --------------------------------------------------------------
+// A small menu floating beside the button that opened it (a monitor's + or
+// the selection's Tags): every tag with its state across `list()` (✓ all,
+// n/N some), a click adds it to the rest or removes it from all. It lives on
+// <body>, so the views redrawing under it on each poll don't touch it; it
+// closes on a click elsewhere, Escape, scrolling, resizing or leaving the page.
+
+let menu = null; // { key, el, anchor, paint }
+
+const menuOpen = (key) => menu?.key === key;
+
+function closeMenu() {
+  if (!menu) return;
+  menu.el.remove();
+  for (const b of document.querySelectorAll(`[data-menu="${CSS.escape(menu.key)}"]`)) {
+    b.classList.remove('on');
+    b.setAttribute('aria-expanded', 'false');
+  }
+  menu = null;
+}
+
+// `list()`: the monitors it applies to, read afresh each time it's drawn.
+function tagMenu(anchor, key, list) {
+  if (menuOpen(key)) return closeMenu(); // its button again: close
+  closeMenu();
+  const el = h('div', { class: 'tag-menu', role: 'menu' });
+  const apply = async (t, remove) => {
+    const ids = list().map((x) => x.id);
+    if (!ids.length) return closeMenu();
+    try {
+      await api(`tags/${t.id}/apply`, { method: 'POST', body: { monitorIds: ids, downstream: false, remove } });
+      await refresh();
+      if (menuOpen(key)) paint();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  const paint = () => {
+    const mons = list();
+    // keep the keyboard on the same row when it's drawn again
+    const focused = [...el.children].indexOf(document.activeElement);
+    fill(el,
+      state.tags.length ? null : h('p', { class: 'muted small tag-menu-empty' }, 'No tags yet.'),
+      state.tags.map((t) => {
+        const n = mons.filter((x) => x.tags.includes(t.id)).length;
+        const all = mons.length > 0 && n === mons.length;
+        return h('button', {
+          type: 'button',
+          class: `tag-menu-item${all ? ' on' : n ? ' some' : ''}`,
+          role: 'menuitemcheckbox',
+          'aria-checked': all ? 'true' : n ? 'mixed' : 'false',
+          style: { '--tag': t.color },
+          title: all ? `Remove ${t.name}` : `Add ${t.name}`,
+          onclick: () => apply(t, all),
+        },
+        h('span', { class: 'tag-menu-check', 'aria-hidden': 'true' }, all ? '✓' : n ? '–' : ''),
+        h('span', { class: 'tag-dot', 'aria-hidden': 'true' }),
+        h('span', { class: 'tag-menu-name' }, t.name),
+        n && !all ? h('span', { class: 'tag-menu-count' }, `${n}/${mons.length}`) : null);
+      }),
+      h('button', {
+        type: 'button',
+        class: 'tag-menu-item tag-menu-new',
+        role: 'menuitem',
+        onclick: () => newTagDialog(state.tags, (tag) => apply(tag, false)),
+      }, h('span', { class: 'tag-menu-check', 'aria-hidden': 'true' }, '+'), h('span', { class: 'tag-menu-name' }, 'New tag…')));
+    if (focused >= 0) el.children[focused]?.focus({ preventScroll: true });
+  };
+  paint();
+  document.body.append(el);
+  menu = { key, el, anchor, paint };
+  for (const b of document.querySelectorAll(`[data-menu="${CSS.escape(key)}"]`)) {
+    b.classList.add('on');
+    b.setAttribute('aria-expanded', 'true');
+  }
+  placeMenu(el, anchor.getBoundingClientRect());
+  el.querySelector('button')?.focus({ preventScroll: true });
+}
+
+// Below the button, its left edge on the button's (or right-aligned when
+// that runs off screen); above it when there's no room below.
+function placeMenu(el, r) {
+  const gap = 6;
+  const pad = 8;
+  const { width, height } = el.getBoundingClientRect();
+  const vw = document.documentElement.clientWidth;
+  const vh = window.innerHeight;
+  let left = r.left;
+  if (left + width > vw - pad) left = Math.max(pad, r.right - width);
+  let top = r.bottom + gap;
+  if (top + height > vh - pad && r.top - gap - height >= pad) top = r.top - gap - height;
+  el.style.left = `${Math.round(left)}px`;
+  el.style.top = `${Math.round(Math.max(pad, top))}px`;
+}
+
+// A click outside it (but not on its own button, which toggles it, or in a
+// dialog it opened) closes it; so do Escape, scrolling elsewhere and resizing.
+document.addEventListener('pointerdown', (e) => {
+  if (!menu || menu.el.contains(e.target) || e.target.closest?.(`[data-menu="${CSS.escape(menu.key)}"], .modal-back, .toasts`)) return;
+  closeMenu();
+}, true);
+// Escape closes just the menu (not the details panel under it too).
+document.addEventListener('keydown', (e) => {
+  if (menu && e.key === 'Escape') {
+    e.stopImmediatePropagation();
+    const back = document.querySelector(`[data-menu="${CSS.escape(menu.key)}"]`);
+    closeMenu();
+    back?.focus();
+  }
+}, true);
+document.addEventListener('scroll', (e) => {
+  if (menu && !menu.el.contains(e.target)) closeMenu();
+}, true);
+window.addEventListener('resize', () => closeMenu());
+
 function renderInfo() {
   const box = $('#flow-info');
   const m = state.byId.get(ui.info);
@@ -1260,25 +1561,17 @@ function renderInfo() {
       h('button', { class: 'icon-btn', 'aria-label': 'Close details', title: 'Close', onclick: () => setFocus(ui.focus, null) }, '×')),
     h('div', { class: 'info-status' },
       h('span', { class: `badge ${m.status}` }, STATUS_LABEL[m.status]),
+      statusSince(m),
       m.type === 'group' ? null : h('span', { class: 'muted small' }, `checked ${fmtAgo(m.lastCheck)} · every ${m.interval}s`)),
     m.msg ? h('p', { class: 'info-msg' }, m.msg) : null,
     // Near the top: the upstream and downstream lists below can get long.
     h('div', { class: 'info-actions' },
       m.type !== 'group' && session.admin ? h('button', { class: 'btn small', onclick: () => action(`monitors/${m.id}/check`, 'Checked') }, 'Check now') : null,
-      session.admin ? h('a', { class: 'btn small', href: `#/monitor/${m.id}/edit` }, 'Edit') : null,
+      session.admin ? [pauseButton(m, 'small'), editButton(m, 'small')] : null,
       h('a', { class: 'btn small primary', href: `#/monitor/${m.id}` }, 'Full details →')),
     m.description ? h('p', { class: 'muted small' }, m.description) : null,
     m.type === 'snmp' ? snmpSummary(m, snmpSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
-    h('div', { class: 'info-tags' },
-      tagsOf(m).map((t) => tagPill(t)),
-      h('button', {
-        class: 'linkish',
-        title: 'Select this monitor to add or remove tags',
-        onclick: () => {
-          setSelection([m.id]);
-          $('#flow-select')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        },
-      }, m.tags.length ? 'Edit tags' : '+ Add tags')),
+    tagLine(m, { cls: 'info-tags' }),
     m.type === 'group' ? null : [
       h('dl', { class: 'info-stats' },
         stat('Response', fmtMs(m.ping)),
@@ -1324,6 +1617,16 @@ async function renderDetail(id, isUpdate = false) {
 
   let chartBox = main.querySelector('.detail .chart-box');
   if (!chartBox || !isUpdate) chartBox = h('div', { class: 'chart-box' });
+  // The response chart zooms and pans (chart.js); the 1h…30d tabs are views
+  // to jump to, lit while the chart shows exactly one of them.
+  if (m.type !== 'group' && detailCache.zoom?.box !== chartBox) {
+    const zoom = zoomableChart(chartBox, {
+      view: { span: ui.chartHours * 3600000, end: null },
+      load: (from, to) => api(`monitors/${id}/heartbeats?from=${Math.round(from)}${to == null ? '' : `&to=${Math.round(to)}`}`).catch(() => []),
+      onView: () => paintChartTabs(),
+    });
+    detailCache.zoom = Object.assign(zoom, { box: chartBox });
+  }
 
   const parents = m.parents.map((p) => state.byId.get(p)).filter(Boolean).sort(byName);
   const kids = children(m);
@@ -1338,36 +1641,41 @@ async function renderDetail(id, isUpdate = false) {
         h('div', { class: 'crumbs' }, parents.length
           ? parents.map((p, i) => [i ? ' · ' : '', h('a', { href: `#/monitor/${p.id}` }, p.name)]).flat().concat(' ↓')
           : 'Top level'),
-        h('h1', null, iconEl(m.icon, 30), m.name, ' ', h('span', { class: `badge big ${m.status}` }, STATUS_LABEL[m.status])),
+        h('h1', null, iconEl(m.icon, 30), m.name, ' ', h('span', { class: `badge big ${m.status}` }, STATUS_LABEL[m.status]), statusSince(m, 'big')),
         h('div', { class: 'target' }, TYPE_LABEL[m.type], m.target && m.type !== 'push' ? ` · ${m.target}` : ''),
-        m.tags.length ? h('div', { class: 'detail-tags' }, tagsOf(m).map((t) => tagPill(t, {
-          title: `Show everything tagged ${t.name}`,
-          onclick: () => {
-            setTagFilter([t.id]);
-            go('#/');
-          },
-        }))) : null,
+        tagLine(m, {
+          cls: 'detail-tags',
+          pill: (t) => ({
+            title: `Show everything tagged ${t.name}`,
+            onclick: () => {
+              setTagFilter([t.id]);
+              go('#/');
+            },
+          }),
+        }),
         m.description ? h('p', { class: 'muted' }, m.description) : null),
       h('div', { class: 'actions' },
-        m.type !== 'group' && session.admin ? h('button', { class: 'btn', onclick: () => action(`monitors/${id}/check`, 'Checked') }, 'Check now') : null,
         h('button', {
-          class: 'btn',
+          class: 'btn primary',
           title: 'Show what this depends on and what depends on it',
           onclick: () => go(`#/?focus=${id}`),
         }, 'Trace in Flows'),
+        m.type !== 'group' && session.admin ? h('button', { class: 'btn', onclick: () => action(`monitors/${id}/check`, 'Checked') }, 'Check now') : null,
         session.admin ? [
-        h('button', { class: 'btn', onclick: () => action(`monitors/${id}/${m.active ? 'pause' : 'resume'}`, m.active ? 'Paused' : 'Resumed') }, m.active ? 'Pause' : 'Resume'),
         h('a', { class: 'btn', href: `#/add?parent=${id}` }, '+ Dependent'),
-        h('a', { class: 'btn primary', href: `#/monitor/${id}/edit` }, 'Edit'),
+        pauseButton(m),
+        editButton(m),
         h('button', {
-          class: 'btn danger ghost',
+          class: 'btn danger ghost icon-only',
+          title: 'Delete',
+          'aria-label': `Delete ${m.name}`,
           onclick: () => confirmDialog(`Delete ${m.name}?`, `Its heartbeat history will be deleted.${kids.length ? ` Its ${kids.length} dependent monitor(s) will move up a level.` : ''}`, 'Delete', async () => {
             await api(`monitors/${id}`, { method: 'DELETE' });
             toast(`Deleted ${m.name}`, 'success');
             go('#/');
             refresh();
           }),
-        }, 'Delete')] : null)),
+        }, actionIcon('trash', 18))] : null)),
 
     m.status === 'blocked' ? h('div', { class: 'banner blocked' },
       h('strong', null, 'Not being checked. '), `${m.msg || 'Something upstream is down'}. It will be re-checked as soon as that recovers.`) : null,
@@ -1405,17 +1713,7 @@ async function renderDetail(id, isUpdate = false) {
     m.type === 'group' ? null : h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', null, 'Response time'),
-        h('div', { class: 'tabs', role: 'tablist' }, [1, 24, 168, 720].map((hrs) => h('button', {
-          class: `tab${ui.chartHours === hrs ? ' on' : ''}`,
-          role: 'tab',
-          'aria-selected': String(ui.chartHours === hrs),
-          onclick: () => {
-            ui.chartHours = hrs;
-            store('chartHours', hrs);
-            detailCache.chartKey = '';
-            renderDetail(id);
-          },
-        }, hrs < 24 ? `${hrs}h` : hrs === 24 ? '24h' : `${hrs / 24}d`)))),
+        h('div', { class: 'tabs chart-tabs', role: 'group', 'aria-label': 'Show the last' })),
       chartBox),
 
     h('section', { class: 'card' },
@@ -1452,12 +1750,37 @@ async function renderDetail(id, isUpdate = false) {
     detailCache.events = events;
     return renderDetail(id, true);
   }
-  const chartKey = `${id}:${ui.chartHours}:${Math.floor(Date.now() / 30000)}`;
-  if (m.type !== 'group' && (detailCache.chartKey !== chartKey || !chartBox.firstChild)) {
-    detailCache.chartKey = chartKey;
-    const beats = await api(`monitors/${id}/heartbeats?hours=${ui.chartHours}`).catch(() => []);
-    if (ui.route?.id === id) responseChart(main.querySelector('.detail .chart-box') || chartBox, beats, { hours: ui.chartHours });
+  if (m.type !== 'group') {
+    paintChartTabs();
+    // following now: fetch the newest beats every 30s
+    const tick = Math.floor(Date.now() / 30000);
+    if (detailCache.zoomTick !== tick) {
+      if (detailCache.zoomTick != null) detailCache.zoom.refresh();
+      detailCache.zoomTick = tick;
+    }
   }
+}
+
+const CHART_PRESETS = [1, 24, 168, 720]; // hours
+
+// The tabs over the response chart: each jumps to the last N hours.
+function paintChartTabs() {
+  const box = document.querySelector('.detail .chart-tabs');
+  const v = detailCache.zoom?.view;
+  if (!box || !v) return;
+  fill(box, CHART_PRESETS.map((hrs) => {
+    const on = v.end == null && Math.abs(v.span - hrs * 3600000) < 1000;
+    return h('button', {
+      class: `tab${on ? ' on' : ''}`,
+      'aria-pressed': String(on),
+      title: `The last ${hrs < 24 ? `${hrs} hour${hrs === 1 ? '' : 's'}` : `${hrs / 24} day${hrs === 24 ? '' : 's'}`}`,
+      onclick: () => {
+        ui.chartHours = hrs;
+        store('chartHours', hrs);
+        detailCache.zoom.setView({ span: hrs * 3600000, end: null });
+      },
+    }, hrs < 24 ? `${hrs}h` : hrs === 24 ? '24h' : `${hrs / 24}d`);
+  }));
 }
 
 function tile(label, value, sub) {
@@ -1925,6 +2248,7 @@ async function route() {
   if (moved) return location.replace(moved);
   if (ui.popout) setPopout(null);
   ui.fallsFilter = false;
+  closeMenu(); // a tag menu closes when you go elsewhere
   if (ui.exprOpen === 'falls') ui.exprOpen = false;
   ui.route = parseRoute();
   const r = ui.route;
@@ -2001,7 +2325,7 @@ window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     if (ui.route?.name === 'monitor') {
-      detailCache.chartKey = '';
+      detailCache.zoom?.redraw();
       renderDetail(ui.route.id, true);
     }
   }, 250);

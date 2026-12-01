@@ -7,6 +7,7 @@ import { api, h, fill, toast, modal, confirmDialog, fmtAgo, fmtTime, storage, st
 import { tagPill, matchToggle, matchIcon, tagExprEditor, TAG_MATCH } from './tags.js';
 import { parseTagExpr, exprName } from './filter.js';
 import { ruleTagTest, SEVERITIES } from './rules.js';
+import { iconEl } from './icons.js';
 
 export { SEVERITIES };
 const SEV_KEYS = Object.keys(SEVERITIES);
@@ -669,7 +670,9 @@ export function unresolvedTable(box) {
             h('td', null, sevBadge(x.severity)),
             h('td', null, x.problem?.name ?? 'Problem'),
             h('td', null,
-              h('a', { href: `#/monitor/${x.monitorId}` }, x.monitor.name),
+              // a chip, like the monitor page's links: clearly something to click
+              h('a', { class: 'chip link open-mon', href: `#/monitor/${x.monitorId}`, title: `Open ${x.monitor.name}` },
+                h('span', { class: `dot ${x.monitor.status}` }), iconEl(x.monitor.icon, 14), x.monitor.name),
               h('span', { class: 'open-tags' }, x.monitor.tags.map((id) => state.tagById.get(id)).filter(Boolean).map((t) => tagPill(t)))),
             h('td', { class: 'open-value' }, x.value || '—', x.stale ? h('span', { class: 'muted small', title: 'The monitor is not up, so this is the last value read' }, ' (last known)') : null),
             h('td', { class: 'nowrap', title: fmtTime(x.since) }, fmtAgo(x.since).replace(' ago', '')))))))

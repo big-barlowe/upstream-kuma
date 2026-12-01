@@ -167,3 +167,31 @@ test('upgrading keeps tags in name order', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('recent events for the monitors a tag filter matches', async () => {
+  const { store, call, ids } = setup();
+  const beat = (name, status, time, important = 1) => store.addHeartbeat({ monitorId: ids[name], status, time, ping: null, msg: `${name} ${status}`, important });
+  beat('Router', 0, 1000);
+  beat('NAS', 0, 2000);
+  beat('NAS', 0, 2500, 0); // not a change
+  beat('Printer', 1, 3000);
+  const names = (list) => list.map((e) => e.msg);
+  assert.deepEqual(names(await call('GET', '/api/events')).slice(0, 3), ['Printer 1', 'NAS 0', 'Router 0']);
+  assert.deepEqual(names(await call('POST', '/api/events', { monitorIds: [ids.NAS, ids.Router] })), ['NAS 0', 'Router 0']);
+  assert.deepEqual(await call('POST', '/api/events', { monitorIds: [] }), []);
+});
+
+test('heartbeats for a time range, for the zoomable chart', async () => {
+  const { store, call, ids } = setup();
+  const now = Date.now();
+  for (const [ago, status] of [[50, 1], [40, 0], [30, 3], [20, 1], [10, 1]]) {
+    store.addHeartbeat({ monitorId: ids.NAS, status, time: now - ago * 60000, ping: 5, msg: '', important: 0 });
+  }
+  const minutes = (list) => list.map((b) => Math.round((now - b.time) / 60000));
+  // from–to, ends included; pauses (status 3) are not beats
+  assert.deepEqual(minutes(await call('GET', `/api/monitors/${ids.NAS}/heartbeats?from=${now - 45 * 60000}&to=${now - 15 * 60000}`)), [40, 20]);
+  // no `to`: until now
+  assert.deepEqual(minutes(await call('GET', `/api/monitors/${ids.NAS}/heartbeats?from=${now - 25 * 60000}`)), [20, 10]);
+  // the old form still works
+  assert.deepEqual(minutes(await call('GET', `/api/monitors/${ids.NAS}/heartbeats?hours=1`)), [50, 40, 20, 10]);
+});

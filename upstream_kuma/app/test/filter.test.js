@@ -49,3 +49,19 @@ test('mistakes are reported, an empty filter is no filter', () => {
   assert.match(err('Switch "Home"'), /Expected & or \|/);
   assert.match(err('""'), /Empty quotes/);
 });
+
+test('monitor types, only where the caller allows them', () => {
+  const tags = [{ id: 1, name: 'Home' }, { id: 2, name: 'type:odd' }];
+  const types = ['http', 'snmp', 'ha_entity'];
+  const e = parseTagExpr('type:snmp & !Home', tags, { types });
+  assert.equal(e.test([], 'snmp'), true);
+  assert.equal(e.test([1], 'snmp'), false);
+  assert.equal(e.test([], 'http'), false);
+  assert.equal(parseTagExpr('Type: SNMP | type:HA entity', tags, { types }).test([], 'ha_entity'), true);
+  // a tag with that very name wins, and quotes always mean a tag
+  assert.equal(parseTagExpr('type:odd', tags, { types }).test([2], 'http'), true);
+  assert.match(parseTagExpr('"type:snmp"', tags, { types }).error, /No tag called "type:snmp"/);
+  assert.match(parseTagExpr('type:ftp', tags, { types }).error, /No monitor type "ftp" \(type:http, type:snmp, type:ha_entity\)/);
+  // rules, scopes and problem definitions don't take them: an error, never a silent match
+  assert.match(parseTagExpr('type:snmp', tags).error, /only be filtered on in Flows/);
+});

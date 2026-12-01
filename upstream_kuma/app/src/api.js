@@ -16,6 +16,12 @@ import { CALLBACK_PATH, GOOGLE_DEFAULTS, GOOGLE_ISSUER, OIDC_DEFAULTS, Oidc, STA
 
 // A monitor's config without the keys that only change how its data is
 // shown, to tell whether what it checks has changed.
+// Who made a change, for the events log ("Paused by abarlowe"): the account,
+// or Home Assistant's user through ingress. Nobody with AUTH=off.
+const actor = (who) => (who && who.via !== 'open' ? who.user?.username || null : null);
+
+// What the bulk edit may set besides type settings.
+const BULK_KEYS = ['interval', 'retries', 'retryInterval', 'timeout', 'resendInterval', 'parentMode', 'active'];
 const checkedConfig = (config) => JSON.stringify(Object.fromEntries(Object.entries(config ?? {}).filter(([k]) => !DISPLAY_KEYS.includes(k))));
 const displayOf = (m) => ({ oids: m.config?.oids ?? '', hide: m.config?.hide ?? [], card: m.config?.card ?? [] });
 import fs from 'node:fs';
@@ -184,6 +190,13 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return v ? store.recentEvents(1000).filter((e) => v.visible.has(e.monitorId)).slice(0, 50) : store.recentEvents(50);
   }, 'view');
 
+  // Recent events of some monitors (POST: a filter can match thousands).
+  route('POST', '/api/events', ({ body, view }) => {
+    const v = view();
+    const ids = (idList(body.monitorIds) ?? []).filter((id) => !v || v.visible.has(id));
+    return ids.length ? store.recentEventsFor(ids, 50) : [];
+  }, 'view');
+
   // ---- monitors -----------------------------------------------------------
 
   route('GET', '/api/monitors/:id', ({ params }) => monitorDetail(monitorOr404(params.id)));
@@ -206,7 +219,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return monitorDetail(store.getMonitor(id));
   });
 
-  route('PUT', '/api/monitors/:id', ({ params, body }) => {
+  route('PUT', '/api/monitors/:id', ({ params, body, who }) => {
     const existing = monitorOr404(params.id);
     const data = normalizeMonitor(body, existing);
     const upload = iconUpload(body, data, existing.id);
@@ -222,7 +235,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       applyMonitorTags(existing.id, tagIds, body.tagsDownstream);
     });
     if (upload) icons.saveUpload(existing.id, upload);
-    engine.reload([existing.id, ...oldChildren, ...(childIds ?? [])]);
+    engine.reload([existing.id, ...oldChildren, ...(childIds ?? [])], { by: actor(who) });
     iconsChanged(existing.id);
     return monitorDetail(store.getMonitor(existing.id));
   });
@@ -236,10 +249,10 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return { ok: true };
   });
 
-  route('POST', '/api/monitors/:id/pause', ({ params }) => {
+  route('POST', '/api/monitors/:id/pause', ({ params, who }) => {
     const m = monitorOr404(params.id);
     store.updateMonitor(m.id, { active: false });
-    engine.reload([m.id]);
+    engine.reload([m.id], { by: actor(who) });
     return { ok: true };
   });
 
@@ -249,6 +262,39 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     engine.reload([m.id]);
     return { ok: true };
   });
+
+  // Bulk edit (the list's selection): `set` takes the general settings
+  // (interval, retries, retryInterval, timeout, resendInterval, parentMode,
+  // active); `config` merges type settings into each monitor's, and only
+  // when they're all the same type. Every monitor is validated and saved in
+  // one transaction, so a bad value changes nothing.
+  route('POST', '/api/monitors/bulk', ({ body, who }) => {
+    const ids = [...new Set(idList(body.ids) ?? [])];
+    if (!ids.length) throw new HttpError(400, 'No monitors given');
+    const monitors = ids.map((id) => monitorOr404(id));
+    const set = {};
+    for (const k of BULK_KEYS) if (body.set?.[k] !== undefined) set[k] = body.set[k];
+    if (set.active !== undefined) set.active = Boolean(set.active);
+    const config = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};
+    if (Object.keys(config).length && new Set(monitors.map((m) => m.type)).size > 1) throw new HttpError(400, 'Type settings can only be changed on monitors of one type');
+    if (!Object.keys(set).length && !Object.keys(config).length) throw new HttpError(400, 'Nothing to change');
+    store.tx(() => {
+      for (const m of monitors) {
+        const data = normalizeMonitor({ ...set, config: { ...m.config, ...config } }, m);
+        store.updateMonitor(m.id, data);
+        if (checkedConfig(m.config) !== checkedConfig(data.config)) store.clearMonitorData(m.id);
+      }
+    });
+    engine.reload(ids, { by: actor(who) });
+    if (Object.keys(config).length) iconsChanged(null);
+    return { ok: true, monitors: ids.length };
+  });
+
+  // The settings the bulk edit shows, for the selected monitors.
+  route('POST', '/api/monitors/settings', ({ body }) => (idList(body.ids) ?? []).slice(0, 5000).map((id) => monitorOr404(id)).map((m) => ({
+    id: m.id, type: m.type, interval: m.interval, retries: m.retries, retryInterval: m.retryInterval, timeout: m.timeout,
+    resendInterval: m.resendInterval, parentMode: m.parentMode, active: m.active, config: m.config,
+  })));
 
   route('POST', '/api/monitors/:id/check', async ({ params }) => {
     const m = monitorOr404(params.id);
@@ -307,10 +353,18 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return { ok: true };
   });
 
+  // ?hours=N (the last N hours), or ?from=&to= (ms; no `to` = until now) for
+  // the zoomable chart. At most 90 days at a time.
   route('GET', '/api/monitors/:id/heartbeats', ({ params, query, view }) => {
     const m = seeMonitor(params.id, view());
+    const now = Date.now();
+    if (query.from != null) {
+      const to = query.to == null || query.to === '' ? now : int(query.to, now, 0, now);
+      const from = Math.max(int(query.from, to - 86400000, 0, to), to - 90 * 86400000);
+      return store.heartbeatsBetween(m.id, from, to);
+    }
     const hours = int(query.hours, 24, 1, 24 * 90);
-    return store.heartbeatsSince(m.id, Date.now() - hours * 3600000);
+    return store.heartbeatsSince(m.id, now - hours * 3600000);
   }, 'view');
 
   // Images come from arbitrary sites, so make sure an SVG can never run
@@ -541,12 +595,12 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   route('GET', '/api/csv/columns', () => CSV_COLUMNS.map(({ name, types, values, def, required, help }) => ({ name, types, values, def, required, help })));
 
   // With dryRun nothing is saved; the result says what would happen.
-  route('POST', '/api/csv/import', ({ body }) => {
+  route('POST', '/api/csv/import', ({ body, who }) => {
     const mode = ['add', 'update', 'skip'].includes(body.mode) ? body.mode : 'add';
     const res = importCsv(store, String(body.csv ?? ''), { mode, dryRun: Boolean(body.dryRun) });
     if (res.applied) {
       for (const u of res.uploads) icons.saveUpload(u.id, u.img);
-      engine.reload(res.affected);
+      engine.reload(res.affected, { by: actor(who) });
       icons.sync(store.listMonitors(), res.affected);
     }
     const { affected, uploads, ...summary } = res;

@@ -669,14 +669,31 @@ export class Store {
 
   recentHeartbeats(monitorId, limit) {
     return this.q(
-      'SELECT status, time, ping, msg FROM heartbeats WHERE monitor_id = ? ORDER BY time DESC, id DESC LIMIT ?'
+      'SELECT status, time, ping, msg FROM heartbeats WHERE monitor_id = ? AND status != 3 ORDER BY time DESC, id DESC LIMIT ?'
     ).all(monitorId, limit).reverse();
   }
 
   heartbeatsSince(monitorId, since) {
     return this.q(
-      'SELECT status, time, ping, msg FROM heartbeats WHERE monitor_id = ? AND time >= ? ORDER BY time'
+      'SELECT status, time, ping, msg FROM heartbeats WHERE monitor_id = ? AND time >= ? AND status != 3 ORDER BY time'
     ).all(monitorId, since);
+  }
+
+  heartbeatsBetween(monitorId, from, to) {
+    return this.q(
+      'SELECT status, time, ping, msg FROM heartbeats WHERE monitor_id = ? AND time >= ? AND time <= ? AND status != 3 ORDER BY time'
+    ).all(monitorId, from, to);
+  }
+
+  // When each monitor's current state began, as far as the log says: its
+  // last status change (an important beat) and its last pause (status 3).
+  // Status changes are few, so this walks heartbeats_important.
+  lastChanges(monitorId = null) {
+    const one = monitorId == null ? '' : 'AND monitor_id = ?';
+    const args = monitorId == null ? [] : [monitorId];
+    const changed = this.q(`SELECT monitor_id AS id, status, MAX(time) AS time FROM heartbeats WHERE important = 1 AND status != 3 ${one} GROUP BY monitor_id`).all(...args);
+    const paused = this.q(`SELECT monitor_id AS id, MAX(time) AS time FROM heartbeats WHERE important = 1 AND status = 3 ${one} GROUP BY monitor_id`).all(...args);
+    return { changed, paused };
   }
 
   importantHeartbeats(monitorId, limit) {
@@ -692,6 +709,16 @@ export class Store {
        FROM heartbeats h JOIN monitors m ON m.id = h.monitor_id
        WHERE h.important = 1 ORDER BY h.time DESC LIMIT ?`
     ).all(limit);
+  }
+
+  // The same for some monitors (Flows' tag filter). Status changes are few,
+  // so walking them newest first (heartbeats_important) stays cheap.
+  recentEventsFor(ids, limit) {
+    return this.q(
+      `SELECT h.monitor_id AS monitorId, m.name, h.status, h.time, h.msg
+       FROM heartbeats h JOIN monitors m ON m.id = h.monitor_id
+       WHERE h.important = 1 AND h.monitor_id IN (SELECT value FROM json_each(?)) ORDER BY h.time DESC LIMIT ?`
+    ).all(JSON.stringify(ids), limit);
   }
 
   // Up/down beats and summed response times per monitor and hour since

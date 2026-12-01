@@ -149,7 +149,9 @@ const EXPR_OPS = [
 //   onCancel()
 //   id          prefix of the input's and status line's element ids
 // Sets box.exprCheck to re-run the check.
-export function tagExprEditor(box, { value, tags, describe, applyLabel = 'Apply', onApply, onCancel, example = '', placeholder = 'Switch & (Home | Cabin)', id = 'expr' }) {
+// `types`: [{ key, label }] to offer monitor types (`type:snmp`) too.
+export function tagExprEditor(box, { value, tags, describe, applyLabel = 'Apply', onApply, onCancel, example = '', placeholder = 'Switch & (Home | Cabin)', id = 'expr', types = null }) {
+  const opts = { types: types?.map((t) => t.key) ?? null };
   const input = h('input', {
     id: `${id}-input`,
     class: 'expr-input',
@@ -173,22 +175,22 @@ export function tagExprEditor(box, { value, tags, describe, applyLabel = 'Apply'
   const status = h('div', { id: `${id}-status`, class: 'expr-status', 'aria-live': 'polite' });
   const applyBtn = h('button', { type: 'button', class: 'btn small primary', onclick: () => apply() }, applyLabel);
   const check = () => {
-    const expr = parseTagExpr(input.value, tags());
+    const expr = parseTagExpr(input.value, tags(), opts);
     applyBtn.disabled = Boolean(expr?.error);
     if (expr?.error) return fill(status, h('span', { class: 'expr-error' }, expr.error));
     fill(status, h('span', { class: 'muted' }, describe(expr)));
   };
   const apply = () => {
-    const expr = parseTagExpr(input.value, tags());
+    const expr = parseTagExpr(input.value, tags(), opts);
     if (expr?.error) return;
     onApply(expr ? input.value.trimEnd() + ')'.repeat(expr.unclosed) : '');
   };
   box.exprCheck = () => check();
   // Spaces around & and |, none inside brackets or after !.
-  const insert = (token, op) => {
+  const insert = (token, op, raw = false) => {
     const { selectionStart, selectionEnd, value: text } = input;
     let before = text.slice(0, selectionStart);
-    let add = op ? token : exprName(token);
+    let add = op || raw ? token : exprName(token);
     if (op === ')') before = before.trimEnd();
     else if (before && !/\s$/.test(before) && (op === '&' || op === '|' || !/[(!]$/.test(before))) add = ` ${add}`;
     if (op === '&' || op === '|') add += ' ';
@@ -214,8 +216,17 @@ export function tagExprEditor(box, { value, tags, describe, applyLabel = 'Apply'
         title: `Insert ${t.name}`,
         onclick: () => insert(t.name),
       }))),
+      types ? h('div', { class: 'expr-types', role: 'group', 'aria-label': 'Insert a monitor type' },
+        h('span', { class: 'muted small' }, 'Types'),
+        types.map((t) => h('button', {
+          type: 'button',
+          class: 'expr-type',
+          title: `Insert type:${t.key} (every ${t.label} monitor)`,
+          onclick: () => insert(`type:${t.key}`, null, true),
+        }, t.label))) : null,
       h('p', { class: 'expr-help' },
-        'Click operators and tags to build an expression, or type it. ',
-        'E.g. ', h('code', null, 'Switch & (Home | Cabin)'), ` ${example}`)));
+        `Click operators${types ? ', tags and types' : ' and tags'} to build an expression, or type it. `,
+        'E.g. ', h('code', null, 'Switch & (Home | Cabin)'), ` ${example}`,
+        types ? [' ', h('code', null, 'type:snmp & !Home'), ' is every SNMP monitor not tagged Home.'] : null)));
   check();
 }

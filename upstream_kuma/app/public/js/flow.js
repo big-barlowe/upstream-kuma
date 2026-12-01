@@ -12,7 +12,7 @@ const BADGE = { cx: 26, cy: 28, r: 15 };
 // Groups stand for places (a site, a rack), so they are round and show just
 // their icon, big (a logo on a light disc); the name shows on hover, keyboard
 // focus or while traced, in a label under the circle.
-const GROUP = { d: 92, image: 64, glyph: 46, label: 12.5 };
+const GROUP = { d: 92, image: 64, glyph: 46, label: 12.5, labelRoom: 30 }; // labelRoom: the name label under it (6 + 22) and a little air
 const FONT_STACK = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
 // A node's unscaled size.
 const dims = (m, nodeH) => (m?.type === 'group' ? { w: GROUP.d, h: GROUP.d, round: true } : { w: NODE_W, h: nodeH });
@@ -32,6 +32,8 @@ const LOD = { details: 0.3, layer: 0.5 };
 // resolution whatever its scale, so a full-size diagram scaled down, all of it
 // in view, was over a gigabyte and iOS killed the page.
 const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+// no hover: the details button always shows (style.css)
+const HOVERLESS = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches;
 // Downstream of a traced monitor: each step away is this much smaller.
 const SHRINK = { step: 0.9, min: 0.65 };
 const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent);
@@ -245,15 +247,19 @@ function ringLayout(monitors, nodeH, scaleOf = () => 1) {
   // Place: the middle and the trunk first, then outward level by level (and
   // stacked row by row), the middle of each level before its edges.
   const M = RING.margin * 2;
+  // `below`: a group's name label hangs under its circle, so nothing may be
+  // placed there (it shows on hover, and stays while the group is traced)
   const size = (id) => {
-    const d = dims(monitorById.get(id), nodeH);
-    return { w: d.w * scaleOf(id), h: d.h * scaleOf(id) };
+    const m = monitorById.get(id);
+    const d = dims(m, nodeH);
+    const s = scaleOf(id);
+    return { w: d.w * s, h: d.h * s, below: m?.type === 'group' ? GROUP.labelRoom * s : 0 };
   };
   const centre = new Map(); // centres and sizes
-  const placed = [];
+  const placed = []; // what to keep clear of: each node with its label
   const put = (id, c) => {
     centre.set(id, c);
-    placed.push(c);
+    placed.push(c.below ? { x: c.x, y: c.y + c.below / 2, w: c.w, h: c.h + c.below } : c);
   };
   let top = null; // the highest of the hub and its trunk
   if (hub != null) {
@@ -277,24 +283,25 @@ function ringLayout(monitors, nodeH, scaleOf = () => 1) {
     .sort((a, b) => level.get(a) + (row.get(a) ?? 0) - level.get(b) - (row.get(b) ?? 0) || Math.abs(slot.get(a) - mid) - Math.abs(slot.get(b) - mid) || byName(a, b));
   for (const id of order) {
     const u = { x: Math.cos(angle(id)), y: Math.sin(angle(id)) };
-    const { w, h } = size(id);
+    const { w, h, below } = size(id);
     let r = (radius.get(parentOf.get(id)) ?? 0) + RING.gap * scaleOf(id);
+    // its own label too: the box tested runs from its top to under the label
     const DX = (q) => (w + q.w) / 2 + M;
-    const DY = (q) => (h + q.h) / 2 + M;
+    const DY = (q) => (h + below + q.h) / 2 + M;
     for (let guard = 0; guard < 200; guard++) {
-      const p = { x: r * u.x, y: r * u.y };
+      const p = { x: r * u.x, y: r * u.y + below / 2 };
       const hits = placed.filter((q) => Math.abs(p.x - q.x) < DX(q) && Math.abs(p.y - q.y) < DY(q));
       if (!hits.length) break;
       // jump straight to where the ray leaves the furthest of them
       r = Math.max(...hits.map((q) => {
         const out = [];
         if (Math.abs(u.x) > 1e-6) out.push((q.x + DX(q)) / u.x, (q.x - DX(q)) / u.x);
-        if (Math.abs(u.y) > 1e-6) out.push((q.y + DY(q)) / u.y, (q.y - DY(q)) / u.y);
+        if (Math.abs(u.y) > 1e-6) out.push((q.y + DY(q) - below / 2) / u.y, (q.y - DY(q) - below / 2) / u.y);
         return Math.min(...out.filter((t) => t > r));
       })) + 0.5;
     }
     radius.set(id, r);
-    put(id, { x: r * u.x, y: r * u.y, w, h });
+    put(id, { x: r * u.x, y: r * u.y, w, h, below });
   }
 
   // Shifted so everything (and the source) sits inside the padding.
@@ -302,7 +309,7 @@ function ringLayout(monitors, nodeH, scaleOf = () => 1) {
   const minX = Math.min(src.x - 12, ...cs.map((c) => c.x - c.w / 2));
   const minY = Math.min(src.y - 12, ...cs.map((c) => c.y - c.h / 2));
   const maxX = Math.max(src.x + 12, ...cs.map((c) => c.x + c.w / 2));
-  const maxY = Math.max(src.y + 12, ...cs.map((c) => c.y + c.h / 2));
+  const maxY = Math.max(src.y + 12, ...cs.map((c) => c.y + c.h / 2 + (c.below ?? 0)));
   const dx = PAD - minX;
   const dy = PAD - minY;
   const pos = new Map([...centre].map(([id, c]) => [id, { x: c.x - c.w / 2 + dx, y: c.y - c.h / 2 + dy, w: c.w, h: c.h, s: scaleOf(id), round: monitorById.get(id)?.type === 'group' }]));
@@ -426,7 +433,6 @@ function layoutIcon(mode) {
     ...[-90, 30, 150].map((d) => svg('circle', { class: 'li-dot', cx: 9 + 6.2 * Math.cos((d * Math.PI) / 180), cy: 9 + 6.2 * Math.sin((d * Math.PI) / 180), r: 2 })));
 }
 
-const truncate = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const iconKey = (i) => (i ? `${i.kind}:${i.src ?? i.name ?? i.value}:${i.color ?? ''}:${i.size ?? ''}` : '');
 
 let measureCtx;
@@ -444,6 +450,38 @@ function fitText(s, width, font = TAG_FONT) {
 }
 
 const SUB_FONT = '10.5px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const NAME_FONT = `600 13.5px ${FONT_STACK}`;
+// Room for a card's name and subline (the subline leaves room for ⑂N).
+const NAME_ROOM = NODE_W - TEXT_X - 12;
+const subRoom = (multi) => NODE_W - TEXT_X - (multi ? 34 : 12);
+// between the two copies (em spaces: SVG collapses ordinary ones); px per second
+const MARQUEE = { gap: '\u2003·\u2003', speed: 32 };
+
+// A card's name or subline that didn't fit scrolls in a loop while the card
+// is hovered (or focused): only then, so nothing animates otherwise. `el`
+// shows `fit` normally; scrolling it shows `full` twice, moving left by one
+// copy and the gap, clipped to its room (the clip is on its parent <g>, so it
+// stays put while the text moves). SMIL, not a CSS animation: that would put
+// the text on a composited layer of its own, rastered apart from the card
+// (a blurry, glowing look at Flows' zoom); this is drawn like the rest.
+function marquee(el, full, fit, clip, font, on) {
+  if (!on || full === fit || reducedMotion()) {
+    if (el.textContent !== fit) el.textContent = fit; // drops the animation too
+    el.parentNode?.removeAttribute('clip-path');
+    return;
+  }
+  const text = `${full}${MARQUEE.gap}${full}`;
+  if (el.textContent === text) return; // already scrolling this
+  const shift = textWidth(`${full}${MARQUEE.gap}`, font);
+  el.textContent = text;
+  el.parentNode.setAttribute('clip-path', `url(#${clip})`);
+  const anim = svg('animateTransform', {
+    attributeName: 'transform', type: 'translate', from: '0 0', to: `${-shift} 0`,
+    dur: `${(shift / MARQUEE.speed).toFixed(2)}s`, begin: 'indefinite', repeatCount: 'indefinite',
+  });
+  el.append(anim);
+  anim.beginElement?.(); // from the start, not partway through the page's timeline
+}
 
 // A row of tag pills along the bottom of a node; whatever doesn't fit
 // becomes "+N" (the node's tooltip lists every tag).
@@ -474,14 +512,16 @@ function tagRow(tags) {
   return g;
 }
 
+// A card's subline in full; #paint fits it to the card (and the hovered
+// card scrolls what didn't fit).
 function subline(m) {
   if (m.type === 'group') return `Group · ${m.children.length} inside`;
   if (m.status === 'blocked') return 'Blocked upstream';
-  if (m.status === 'down') return truncate(m.msg || 'Down', 22);
+  if (m.status === 'down') return m.msg || 'Down';
   if (m.status === 'paused') return 'Paused';
   if (m.type === 'minecraft' && /players/.test(m.msg)) return `${m.msg.split(' · ')[0]} · ${fmtMs(m.ping)}`;
   // SNMP: the values picked for the card (the check's message)
-  if (m.type === 'snmp' && m.msg && m.msg !== 'SNMP OK') return fitText(m.msg, NODE_W - TEXT_X - ((m.allParents ?? m.parents).length > 1 ? 34 : 12), SUB_FONT);
+  if (m.type === 'snmp' && m.msg && m.msg !== 'SNMP OK') return m.msg;
   return `${TYPE_LABEL[m.type]} · ${fmtMs(m.ping)}`;
 }
 
@@ -820,6 +860,8 @@ export class FlowView {
       const corner = group ? W / 2 - (W / 2) * Math.SQRT1_2 : 0;
       const title = svg('title');
       const sub = svg('text', { class: 'sub', x: TEXT_X, y: 42 });
+      const nameFit = fitText(m.name, NAME_ROOM, NAME_FONT);
+      const name = svg('text', { class: 'name', x: TEXT_X, y: 24 }, nameFit);
       const pool = svg('rect', { class: `pool${group && m.icon?.kind === 'image' ? ' pool-image' : ''}`, width: W, height: H, rx: group ? W / 2 : 14 });
       const parentCount = (m.allParents ?? m.parents).length;
       const role = m.id === focus ? ' focused' : rel?.up.has(m.id) ? ' upstream' : rel?.down.has(m.id) ? ' downstream' : '';
@@ -842,7 +884,9 @@ export class FlowView {
       },
       svg('title', {}, 'Show details'),
       svg('circle', { r: 11 }),
-      svg('path', { d: 'M-1 -4.5H-4.5V-1M-4.5 -4.5L-1.3 -1.3M1 4.5H4.5V1M4.5 4.5L1.3 1.3' }));
+      // an "i": details
+      svg('path', { d: 'M0 -0.6V4.8' }),
+      svg('path', { class: 'i-dot', d: 'M0 -4.4h0.01' }));
 
       const inner = svg('g', { class: 'node-inner' },
         title,
@@ -854,8 +898,8 @@ export class FlowView {
           : svg('g', { class: `node-badge${m.icon ? ` kind-${m.icon.kind}` : ''}` },
             svg('circle', { class: 'ring', cx: BADGE.cx, cy: BADGE.cy, r: BADGE.r }),
             iconSvg(m.icon, BADGE.cx, BADGE.cy, 18, 'badge-clip') ?? svg('circle', { class: 'dot', cx: BADGE.cx, cy: BADGE.cy, r: 5 })),
-        group ? null : svg('text', { class: 'name', x: TEXT_X, y: 24 }, truncate(m.name, 17)),
-        group ? null : sub,
+        group ? null : svg('g', { class: 'clip-name' }, name),
+        group ? null : svg('g', { class: 'clip-sub' }, sub),
         !group && parentCount > 1 ? svg('text', { class: 'multi', x: NODE_W - 12, y: 42, 'text-anchor': 'end' }, `⑂${parentCount}`) : null,
         !group && m.tagList?.length ? tagRow(m.tagList) : null,
         svg('g', { class: 'sel-mark', transform: group ? `translate(${corner},${corner})` : 'translate(2,2)', 'aria-hidden': 'true' },
@@ -883,6 +927,7 @@ export class FlowView {
         },
       }, inner);
       nodes.append(g);
+      let groupLabel = null;
       if (group) {
         // The name label is drawn over every node (so a neighbour can't hide
         // it), shown while the pointer or keyboard focus is on the group.
@@ -896,13 +941,29 @@ export class FlowView {
         svg('rect', { x: -w / 2, y: 0, width: w, height: 22, rx: 11 }),
         svg('text', { x: 0, y: 11.5, 'text-anchor': 'middle', 'dominant-baseline': 'central' }, m.name));
         labels.append(label);
+        groupLabel = { el: label, x: x + bw / 2 - (w * scale) / 2, y: y + bh + 6 * scale, w: w * scale, h: 22 * scale, r: 11 * scale };
         const show = (on) => () => label.classList.toggle('show', on);
         g.addEventListener('pointerenter', show(true));
         g.addEventListener('pointerleave', show(false));
         g.addEventListener('focus', show(true));
         g.addEventListener('blur', show(false));
       }
-      this.nodeEls.set(m.id, { g, inner, pool, title, sub, role, tags: m.tagList ?? [], s: scale, badge });
+      // the details button's centre (node coordinates): the marks canvas leaves it uncovered
+      const expandAt = group ? { x: W - corner, y: corner } : { x: NODE_W - 3, y: 3 };
+      // what the name and subline show, and whether they scroll (hovered)
+      const text = { hover: false, name, nameFull: m.name, nameFit, multi: parentCount > 1, subFull: '', subFit: '' };
+      const scroll = (on) => () => {
+        text.hover = on;
+        marquee(name, text.nameFull, text.nameFit, 'name-clip', NAME_FONT, on);
+        marquee(sub, text.subFull, text.subFit, text.multi ? 'sub-clip-multi' : 'sub-clip', SUB_FONT, on);
+      };
+      if (!group) {
+        g.addEventListener('pointerenter', scroll(true));
+        g.addEventListener('pointerleave', scroll(false));
+        g.addEventListener('focus', scroll(true));
+        g.addEventListener('blur', scroll(false));
+      }
+      this.nodeEls.set(m.id, { g, inner, pool, title, sub, role, tags: m.tagList ?? [], s: scale, badge, expandAt, label: groupLabel, text });
     }
 
     const hole = sourceHole(srcX, srcY, focus === SOURCE);
@@ -953,7 +1014,11 @@ export class FlowView {
       // enlarged image icons stay inside their circle (in each node's own
       // coordinates, which are the same for every card and every group)
       svg('clipPath', { id: 'badge-clip' }, svg('circle', { cx: BADGE.cx, cy: BADGE.cy, r: BADGE.r - 1 })),
-      svg('clipPath', { id: 'group-clip' }, svg('circle', { cx: GROUP.d / 2, cy: GROUP.d / 2, r: GROUP.d / 2 - 1.25 }))),
+      svg('clipPath', { id: 'group-clip' }, svg('circle', { cx: GROUP.d / 2, cy: GROUP.d / 2, r: GROUP.d / 2 - 1.25 })),
+      // a scrolling name or subline (marquee()), in node coordinates
+      svg('clipPath', { id: 'name-clip' }, svg('rect', { x: TEXT_X, y: 8, width: NAME_ROOM, height: 22 })),
+      svg('clipPath', { id: 'sub-clip' }, svg('rect', { x: TEXT_X, y: 31, width: subRoom(false), height: 16 })),
+      svg('clipPath', { id: 'sub-clip-multi' }, svg('rect', { x: TEXT_X, y: 31, width: subRoom(true), height: 16 }))),
     this.viewEl);
     this.holeOff = undefined;
     this.rasterK = null;
@@ -1402,7 +1467,11 @@ export class FlowView {
       const sev = m.sev && m.sev !== 'info' ? ` sev-${m.sev}` : '';
       Object.assign(n, { status: m.status, sev: m.status === 'up' && sev ? m.sev : null, context: Boolean(m.context), selected: Boolean(sel) });
       g.setAttribute('class', `node ${m.status} type-${m.type}${role}${sel}${sev}${m.context ? ' context' : ''}${off ? ' offscreen' : ''}`);
-      sub.textContent = subline(m);
+      const t = n.text;
+      t.subFull = subline(m);
+      t.subFit = m.type === 'group' ? t.subFull : fitText(t.subFull, subRoom(t.multi), SUB_FONT);
+      if (m.type === 'group') sub.textContent = t.subFull;
+      else marquee(sub, t.subFull, t.subFit, t.multi ? 'sub-clip-multi' : 'sub-clip', SUB_FONT, t.hover);
       const issues = (m.issues ?? []).map((i) => `\n⚠ ${i.name}${i.value ? `: ${i.value}` : ''}`).join('');
       title.textContent = `${m.name} — ${STATUS_LABEL[m.status]}${m.msg ? `\n${m.msg}` : ''}${issues}${tags.length ? `\nTags: ${tags.map((t) => t.name).join(', ')}` : ''}`;
     }
@@ -1460,6 +1529,7 @@ export class FlowView {
     }
     const ripples = new Map(); // scale → [x, y] badge centres
     const pulses = [];
+    const holes = []; // nodes with marks over their corner (pulses, a group's ripple)
     for (const [id, n] of this.nodeEls) {
       const b = this.boxes.get(id);
       if (n.off || !b || !n.status) continue;
@@ -1470,8 +1540,10 @@ export class FlowView {
       }
       const pulse = n.status === 'down' ? PULSE.down : n.sev ? PULSE[n.sev] : null;
       if (pulse) pulses.push({ ...pulse, b, s });
+      if (pulse || (n.label && n.status === 'up' && !n.context)) holes.push({ n, b, s });
     }
-    this.drawn = { ripples, pulses };
+    const labels = [...this.nodeEls.values()].filter((n) => n.label && !n.off).map((n) => n.label);
+    this.drawn = { ripples, pulses, holes, labels };
   }
 
   // Sizes a canvas to the map; true when it changed.
@@ -1557,7 +1629,24 @@ export class FlowView {
       ctx.roundRect(b.x, b.y, b.w, b.h, b.round ? b.w / 2 : 14 * s);
       ctx.stroke();
     }
+    // This canvas is over the cards: keep what sits on top of them clear,
+    // the details button while it shows and the group labels that show.
     ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.beginPath();
+    for (const { n, b, s } of near ? this.drawn.holes : []) {
+      if (!HOVERLESS && !n.g.matches(':hover, :focus-within, .focused')) continue;
+      const r = 12.5 * s;
+      const cx = b.x + n.expandAt.x * s;
+      const cy = b.y + n.expandAt.y * s;
+      ctx.moveTo(cx + r, cy);
+      ctx.arc(cx, cy, r, 0, 2 * Math.PI);
+    }
+    for (const l of this.drawn.labels) {
+      if (l.el.classList.contains('show') || l.el.classList.contains('pinned')) ctx.roundRect(l.x - 1, l.y - 1, l.w + 2, l.h + 2, l.r + 1);
+    }
+    ctx.fill();
+    ctx.globalCompositeOperation = 'source-over';
   }
 }
 

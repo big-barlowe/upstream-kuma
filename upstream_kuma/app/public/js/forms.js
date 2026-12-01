@@ -3,7 +3,7 @@ import { GLYPHS, iconEl, glyphPreview } from './icons.js';
 import { tagPill, newTagDialog, tagIconView, colorPicker } from './tags.js';
 import { matchRules } from './rules.js';
 
-const TYPE_FIELDS = {
+export const TYPE_FIELDS = {
   group: [],
   http: [
     { key: 'url', label: 'URL', placeholder: 'https://example.com/health', required: true },
@@ -56,7 +56,7 @@ const TYPE_HELP = {
   snmp: 'Asks a device for its SNMP system information (v1 or v2c). Up when it answers. Each check also collects what the device advertises: its interfaces with traffic rates, and CPU, memory and disks where it offers them. Click the monitor to see them.',
 };
 
-function field(f, value, onChange) {
+export function field(f, value, onChange) {
   const id = `f-${f.key}`;
   let input;
   if (f.type === 'select') {

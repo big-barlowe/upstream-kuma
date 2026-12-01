@@ -80,3 +80,22 @@ export function iconSvg(icon, cx, cy, size, clip) {
 }
 
 export const glyphPreview = (name, size) => glyph(name, { width: size, height: size });
+
+// Action icons for buttons (24x24, stroked with currentColor). Not GLYPHS,
+// which are monitor icons someone picks.
+const ACTION_ICONS = {
+  edit: ['M4 20h4L19 9l-4-4L4 16z', 'M13.5 6.5l4 4'],
+  trash: ['M4 7h16', 'M9.5 7V4.5h5V7', 'M6.5 7l1 13h9l1-13', 'M10 11v5.5M14 11v5.5'],
+  close: ['M6 6l12 12M18 6L6 18'],
+  plus: ['M12 5v14M5 12h14'],
+  play: ['M8 5.5v13l10.5-6.5z'],
+  pause: ['M9 6v12M15 6v12'],
+  check: ['M5 12.5l4.5 4.5L19 7.5'],
+  tag: ['M3.5 11.6V5a1.5 1.5 0 0 1 1.5-1.5h6.6l8.9 8.9-8.1 8.1z', 'M8 8h.01'],
+  settings: ['M4 7h10M18 7h2M4 17h2M10 17h10', 'M14 5v4M18 5v4M6 15v4M10 15v4'],
+  refresh: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3', 'M19.5 4.5v4h-4'],
+  'go-to': ['M7.5 16.5l9-9', 'M9.5 7.5h7v7'],
+};
+export const actionIcon = (name, size = 16) => svg('svg', { class: `act act-${name}`, viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true' },
+  ACTION_ICONS[name].map((d) => svg('path', { d })));
+
