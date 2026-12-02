@@ -4,13 +4,15 @@ import { deliver, providerCatalog, providers, setPushSender } from './notifier.j
 import { WebPush, pushServiceOk } from './webpush.js';
 import { config, isAddon, log } from './config.js';
 import { decodeDataUrl } from './icons.js';
-import { HttpError, badRequest, int, idList, normalizeMonitor, normalizeTag } from './validate.js';
+import { HttpError, badRequest, int, idList, normalizeMonitor, normalizeTag, TAG_COLORS } from './validate.js';
 import { exportCsv, importCsv, CSV_COLUMNS, CSV_EXAMPLE, csvTemplate } from './transfer.js';
 import { DISPLAY_KEYS, snmpBrowse } from './checkers/snmp.js';
 import { isOid } from './snmp.js';
 import { buildLibrary, mibLibrary, parseMib, setMibLibrary, splitModules } from './mib.js';
 import { parseTagExpr, renameInExpr } from '../public/js/filter.js';
-import { normalizeValueProblem, inScope, SEVERITIES } from './problems.js';
+import { normalizeValueProblem, inScope, READABLE, SEVERITIES } from './problems.js';
+import { ZabbixHub, setZabbixHub, newServerId, apiUrl, DOWN_SEVERITIES } from './zabbix.js';
+import { haBase, haLookup, haRequest, haServers, haTest, newHaId, setHaServers } from './checkers/homeassistant.js';
 import { ACTION_DAYS, attachBlobs, captureState, describeChanges, diffStates, fieldLabel, keepBlobs, keysOf, ref, summaryParts, summaryText, undoChanges } from './actions.js';
 import { PASSWORD_MIN, SESSION_COOKIE, clearCookie, cookie, hashPassword, parseCookies, publicUser, randomToken, scopeView, sha256, verifyPassword } from './auth.js';
 import { CALLBACK_PATH, GOOGLE_DEFAULTS, GOOGLE_ISSUER, OIDC_DEFAULTS, Oidc, STATE_COOKIE, groupsOf } from './oidc.js';
@@ -24,7 +26,13 @@ const actor = (who) => (who && who.via !== 'open' ? who.user?.username || null :
 // What the bulk edit may set besides type settings.
 const BULK_KEYS = ['interval', 'retries', 'retryInterval', 'timeout', 'resendInterval', 'parentMode', 'active'];
 const checkedConfig = (config) => JSON.stringify(Object.fromEntries(Object.entries(config ?? {}).filter(([k]) => !DISPLAY_KEYS.includes(k))));
-const displayOf = (m) => ({ oids: m.config?.oids ?? '', hide: m.config?.hide ?? [], card: m.config?.card ?? [] });
+const displayOf = (m) => ({
+  oids: m.config?.oids ?? '',
+  hide: m.config?.hide ?? [],
+  card: m.config?.card ?? [],
+  // a zabbix monitor without a host is the Zabbix server itself
+  ...(m.type === 'zabbix' ? { zabbixServer: !m.config?.hostId && !m.config?.host } : {}),
+});
 import fs from 'node:fs';
 
 export { HttpError };
@@ -57,7 +65,7 @@ const redirect = (location, headers = {}) => new RawResponse('text/plain; charse
 // pushFetch? (what Web push posts with; tests fake it) }. `auth`
 // (an Auth from auth.js) says who each request is; routes are for admins
 // unless marked 'view' (viewers too, filtered to their scope) or 'public'.
-export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store }), google = new Oidc({ store, id: 'google' }), pushFetch = globalThis.fetch }) {
+export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store }), google = new Oidc({ store, id: 'google' }), pushFetch = globalThis.fetch, zabbix = new ZabbixHub() }) {
   if (!auth) throw new Error('createApi needs auth');
   const routes = [];
   const route = (method, pattern, handler, access = 'admin') => {
@@ -93,6 +101,13 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     setMibLibrary(buildLibrary(store.listMibs()));
     engine.reload(store.listMonitors().filter((m) => m.type === 'snmp').map((m) => m.id));
   };
+
+  // Zabbix servers (settings key `zabbix`); zabbix monitors' checks use them.
+  const zabbixServers = () => store.getSetting('zabbix', { servers: [] }).servers ?? [];
+  zabbix.setServers(zabbixServers());
+  setZabbixHub(zabbix);
+  // Home Assistant instances added in Settings → Sources
+  setHaServers(store.getSetting('homeassistant'));
 
   const monitorOr404 = (id) => {
     const m = store.getMonitor(Number(id));
@@ -428,7 +443,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
 
   route('GET', '/api/monitors/:id/events', ({ params, view }) => store.importantHeartbeats(seeMonitor(params.id, view()).id, 50), 'view');
 
-  // The latest data the monitor's checks collected (SNMP): { at, data,
+  // The latest data the monitor's checks collected (SNMP, Zabbix): { at, data,
   // display }, at and data null before the first. `display` holds the
   // settings for how it is shown (extra OIDs, hidden items, the card).
   route('GET', '/api/monitors/:id/data', ({ params, view }) => {
@@ -814,7 +829,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
 
   // Value problems come with who they watch: [{ monitorId, state, since, value }]
   // for each watched monitor that has been read, and `waiting` for the rest
-  // (SNMP monitors not checked since), `notSnmp` for tagged monitors that
+  // (SNMP or Zabbix monitors not checked since), `notSnmp` for tagged monitors that
   // can't be read at all.
   const problemsWithCoverage = () => {
     const tags = store.listTags();
@@ -827,7 +842,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       const tagged = p.config.tagExpr || p.config.tagIds.length;
       for (const m of engine.monitors.values()) {
         if (!m.active || m.type === 'group' || !inScope(p, tagMap.get(m.id) ?? [], tags)) continue;
-        if (m.type === 'snmp') watched.push(m.id);
+        if (READABLE.has(m.type)) watched.push(m.id);
         else if (tagged) notSnmp.push(m.id);
       }
       const known = new Map(state.filter((x) => x.problemId === p.id).map((x) => [x.monitorId, x]));
@@ -844,11 +859,11 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
 
   const problemOr404 = (id) => store.getProblem(Number(id)) ?? (() => { throw new HttpError(404, 'Problem definition not found'); })();
 
-  // The SNMP monitors a problem watches, to check straight away after a change.
+  // The SNMP and Zabbix monitors a problem watches, to check straight away after a change.
   const watchedBy = (p) => {
     const tags = store.listTags();
     const tagMap = store.monitorTagMap();
-    return store.listMonitors().filter((m) => m.type === 'snmp' && inScope(p, tagMap.get(m.id) ?? [], tags)).map((m) => m.id);
+    return store.listMonitors().filter((m) => READABLE.has(m.type) && inScope(p, tagMap.get(m.id) ?? [], tags)).map((m) => m.id);
   };
 
   route('GET', '/api/problems', () => problemsWithCoverage());
@@ -865,12 +880,12 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const mine = store.monitorTagMap().get(m.id) ?? [];
     const state = new Map(engine.problemState().filter((x) => x.monitorId === m.id).map((x) => [x.problemId, x]));
     return store.listProblems()
-      .filter((p) => p.kind === 'value' && inScope(p, mine, tags) && (m.type === 'snmp' || p.config.tagExpr || p.config.tagIds.length))
+      .filter((p) => p.kind === 'value' && inScope(p, mine, tags) && (READABLE.has(m.type) || p.config.tagExpr || p.config.tagIds.length))
       .map((p) => {
         const x = state.get(p.id);
         return {
           problem: { id: p.id, name: p.name, severity: p.severity, readings: p.config.readings, checks: p.config.checks },
-          state: m.type !== 'snmp' ? 'notSnmp' : x?.state ?? 'waiting',
+          state: !READABLE.has(m.type) ? 'notSnmp' : x?.state ?? 'waiting',
           since: x?.since ?? null,
           value: x?.value ?? '',
           reading: x?.reading ?? null,
@@ -995,7 +1010,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const idIn = (kind) => a.changes.filter((c) => c.key.startsWith(`${kind}:`)).map((c) => Number(c.key.split(':')[1]));
     for (const p of idIn('p')) if (!store.getProblem(p)) engine.forgetProblem(p);
     const monitors = idIn('m');
-    const snmp = idIn('p').length ? store.listMonitors().filter((m) => m.type === 'snmp').map((m) => m.id) : [];
+    const snmp = idIn('p').length ? store.listMonitors().filter((m) => READABLE.has(m.type)).map((m) => m.id) : [];
     engine.reload([...new Set([...monitors, ...snmp])].filter((m) => store.getMonitor(m)), { by: actor(who) });
     iconsChanged(null);
     return { ok: true, id, skipped: res.skipped };
@@ -1602,6 +1617,340 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     store.setSetting('oidc', { ...store.getSetting('oidc', {}), passwordLogin: body.everyone !== false });
     return { everyone: ssoConfig().passwordLogin };
   });
+
+  // ---- Zabbix (src/zabbix.js) ----------------------------------------------------
+  // Servers are settings, not logged as actions; adding hosts makes monitors
+  // and is logged like any other.
+
+  const saveZabbix = (servers) => {
+    store.setSetting('zabbix', { servers });
+    zabbix.setServers(servers);
+  };
+  const serverOr404 = (id) => zabbixServers().find((s) => s.id === id) ?? (() => { throw new HttpError(404, 'Zabbix server not found'); })();
+  const zabbixMonitorsOf = (sid) => store.listMonitors().filter((m) => m.type === 'zabbix' && zabbix.find(m.config?.server)?.id === sid);
+  const zabbixView = () => ({
+    servers: zabbixServers().map(({ token, ...x }) => ({ ...x, hasToken: Boolean(token), monitors: zabbixMonitorsOf(x.id).length })),
+    severities: DOWN_SEVERITIES,
+  });
+  const zabbixFail = (err) => { throw new HttpError(502, err.message); };
+
+  // A server from the form over the saved one: a blank token keeps the
+  // saved one. A new address or token is tried first, so typos show here.
+  const zabbixServer = async (body, old = null) => {
+    const next = {
+      id: old?.id ?? newServerId(),
+      name: String(body.name ?? old?.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 60),
+      url: String(body.url ?? old?.url ?? '').trim().replace(/\/+$/, '').slice(0, 500),
+      token: body.token ? String(body.token).trim().slice(0, 500) : old?.token ?? '',
+      ignoreTls: Boolean(body.ignoreTls ?? old?.ignoreTls),
+    };
+    if (!next.name) throw new HttpError(400, 'Give the server a name');
+    if (zabbixServers().some((x) => x.id !== next.id && x.name.toLowerCase() === next.name.toLowerCase())) throw new HttpError(400, 'Another Zabbix server has that name');
+    badRequest(() => apiUrl(next.url));
+    if (!next.token) throw new HttpError(400, 'Give an API token (in Zabbix: User settings → API tokens)');
+    let test = null;
+    if (!old || old.url !== next.url || old.token !== next.token || Boolean(old.ignoreTls) !== next.ignoreTls || body.test) {
+      try {
+        test = await ZabbixHub.test(next, { request: zabbix.request });
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    return { next, test };
+  };
+
+  route('GET', '/api/zabbix', () => zabbixView());
+
+  // ---- Sources (Settings → Sources) --------------------------------------------
+  // Where monitoring comes from: Local (this Upstream Kuma's own checks,
+  // always there), Home Assistant (entity monitors and notifications) and
+  // Zabbix servers. Settings, not logged as actions.
+
+  // Home Assistant instances: the built-in one (the add-on's, or HA_URL's)
+  // and the ones added here. Like Zabbix servers, the token never leaves.
+  const savedHa = () => {
+    const v = store.getSetting('homeassistant');
+    return v?.servers ?? (v?.url ? [{ id: 'h0', name: 'Home Assistant', url: v.url, token: v.token }] : []);
+  };
+  const saveHa = (servers) => {
+    store.setSetting('homeassistant', { servers });
+    setHaServers({ servers });
+  };
+  const haMonitorsOf = (sid) => store.listMonitors().filter((m) => m.type === 'ha_entity' && haLookup(m.config?.server)?.id === sid);
+  const haView = () => ({
+    servers: haServers().map(({ token, ...x }) => ({
+      ...x,
+      hasToken: Boolean(token),
+      monitors: haMonitorsOf(x.id).length,
+      channels: store.listNotifications().filter((n) => n.type === 'homeassistant' && haLookup(n.config?.server)?.id === x.id).length,
+    })),
+  });
+  const haOr404 = (id) => haServers().find((s) => s.id === id) ?? (() => { throw new HttpError(404, 'Home Assistant not found'); })();
+
+  route('GET', '/api/sources', () => ({
+    local: {
+      version: VERSION,
+      monitors: store.listMonitors().filter((m) => !['group', 'zabbix', 'ha_entity'].includes(m.type)).length,
+    },
+    homeassistant: haView(),
+    zabbix: zabbixView(),
+  }));
+
+  route('GET', '/api/homeassistant', () => haView());
+
+  // One from the form over the saved one (a blank token keeps it), tried
+  // before anything is saved.
+  const haServerFrom = async (body, old = null) => {
+    const next = {
+      id: old?.id ?? newHaId(),
+      name: String(body.name ?? old?.name ?? '').trim().replace(/\s+/g, ' ').slice(0, 60),
+      url: badRequest(() => haBase(body.url ?? old?.url)),
+      token: body.token ? String(body.token).trim().slice(0, 1000) : old?.token ?? '',
+    };
+    if (!next.name) throw new HttpError(400, 'Give it a name');
+    if (haServers().some((x) => x.id !== next.id && x.name.toLowerCase() === next.name.toLowerCase())) throw new HttpError(400, 'Another Home Assistant has that name');
+    if (!next.token) throw new HttpError(400, 'Give a long-lived access token (your Home Assistant profile → Security)');
+    let test = null;
+    if (!old || old.url !== next.url || old.token !== next.token || body.test) {
+      try {
+        test = await haTest(next);
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    return { next, test };
+  };
+  const savedHaOr404 = (id) => {
+    const s = savedHa().find((x) => x.id === id);
+    if (s) return s;
+    if (haServers().some((x) => x.id === id)) throw new HttpError(400, isAddon ? 'This is the Home Assistant the add-on runs in' : 'This one comes from HA_URL and HA_TOKEN; change them where Upstream Kuma is started');
+    throw new HttpError(404, 'Home Assistant not found');
+  };
+  const reloadHa = (sid) => engine.reload(haMonitorsOf(sid).map((m) => m.id));
+
+  // { version, name } of the one the form describes, or a saved one (just `id`).
+  route('POST', '/api/homeassistant/test', async ({ body }) => {
+    if (body.id && !body.url) {
+      try {
+        return await haTest(haOr404(body.id));
+      } catch (err) {
+        if (err instanceof HttpError) throw err;
+        throw new HttpError(502, err.message);
+      }
+    }
+    const old = body.id ? savedHa().find((x) => x.id === body.id) ?? null : null;
+    return (await haServerFrom({ ...body, name: body.name || old?.name || 'test', test: true }, old)).test;
+  });
+
+  route('POST', '/api/homeassistant/servers', async ({ body }) => {
+    const { next, test } = await haServerFrom(body);
+    saveHa([...savedHa(), next]);
+    return { ...haView(), id: next.id, test };
+  });
+
+  route('PUT', '/api/homeassistant/servers/:id', async ({ params, body }) => {
+    const old = savedHaOr404(params.id);
+    const { next, test } = await haServerFrom(body, old);
+    saveHa(savedHa().map((x) => (x.id === old.id ? next : x)));
+    reloadHa(old.id);
+    return { ...haView(), id: next.id, test };
+  });
+
+  route('DELETE', '/api/homeassistant/servers/:id', ({ params }) => {
+    const old = savedHaOr404(params.id);
+    const used = haMonitorsOf(old.id).length;
+    if (used) throw new HttpError(400, `${count(used, 'monitor')} still read${used === 1 ? 's' : ''} from ${old.name}. Delete ${used === 1 ? 'it' : 'them'} first.`);
+    saveHa(savedHa().filter((x) => x.id !== old.id));
+    return haView();
+  });
+
+  // Its entities to pick from, with the monitors already showing each.
+  const haEntities = async (sv) => {
+    let states;
+    try {
+      states = await haRequest('/api/states', { conn: sv, timeoutMs: 30000 });
+    } catch (err) {
+      throw new HttpError(502, err.message);
+    }
+    return (Array.isArray(states) ? states : []).map((e) => ({
+      id: String(e.entity_id),
+      name: String(e.attributes?.friendly_name || e.entity_id),
+      domain: String(e.entity_id).split('.')[0],
+      state: String(e.state),
+    })).sort((a, b) => a.name.localeCompare(b.name));
+  };
+  route('GET', '/api/homeassistant/servers/:id/entities', async ({ params }) => {
+    const sv = haOr404(params.id);
+    const entities = await haEntities(sv);
+    const have = new Map();
+    for (const m of haMonitorsOf(sv.id)) {
+      const key = m.config.entityId || '';
+      have.set(key, [...(have.get(key) ?? []), m.id]);
+    }
+    return {
+      entities: entities.map((e) => ({ ...e, monitorIds: have.get(e.id) ?? [] })),
+      domains: [...new Set(entities.map((e) => e.domain))].sort(),
+      serverMonitors: have.get('') ?? [],
+    };
+  });
+
+  // Monitors for picked entities, under a monitor for the instance itself
+  // (`parentId: 'new'`), another monitor, or nothing. Logged as one action.
+  route('POST', '/api/homeassistant/import', async ({ body, who }) => {
+    const sv = haOr404(body.server);
+    const want = new Set((Array.isArray(body.entityIds) ? body.entityIds : []).map(String));
+    const entities = (await haEntities(sv)).filter((e) => want.has(e.id));
+    if (!entities.length) throw new HttpError(400, 'Pick at least one entity');
+    const have = new Set(haMonitorsOf(sv.id).map((m) => m.config.entityId || ''));
+    const common = { type: 'ha_entity', interval: body.interval, retries: body.retries };
+    if (body.parentId != null && body.parentId !== 'new') monitorOr404(body.parentId);
+    const res = record(who, () => store.tx(() => {
+      let parentId = body.parentId == null || body.parentId === '' ? null : Number(body.parentId);
+      let parentNew = false;
+      if (body.parentId === 'new') {
+        parentId = store.createMonitor(normalizeMonitor({ ...common, name: sv.name, config: { server: sv.id } }));
+        parentNew = true;
+      }
+      const created = [];
+      const skipped = [];
+      for (const e of entities) {
+        if (have.has(e.id)) {
+          skipped.push(e.name);
+          continue;
+        }
+        const id = store.createMonitor(normalizeMonitor({ ...common, name: e.name, config: { server: sv.id, entityId: e.id } }));
+        if (parentId) store.setParents(id, [parentId]);
+        created.push(id);
+      }
+      engine.reload([...created, ...(parentNew ? [parentId] : [])]);
+      return { created, skipped, parentId, parentNew };
+    }), (r) => ({
+      kind: 'monitor',
+      summary: `Added ${count(r.created.length, 'Home Assistant entity', 'Home Assistant entities')} from ${sv.name}${r.parentId ? ` under ${monRef(r.parentId)}` : ''}`,
+    }));
+    iconsChanged(null);
+    return res;
+  });
+
+  // Try a server's connection (saved, or as typed in the form): { version, hosts }.
+  route('POST', '/api/zabbix/test', async ({ body }) => {
+    const old = body.id ? serverOr404(body.id) : null;
+    return (await zabbixServer({ ...body, name: body.name || old?.name || 'test', test: true }, old)).test;
+  });
+
+  route('POST', '/api/zabbix/servers', async ({ body }) => {
+    const { next, test } = await zabbixServer(body);
+    saveZabbix([...zabbixServers(), next]);
+    return { ...zabbixView(), id: next.id, test };
+  });
+
+  route('PUT', '/api/zabbix/servers/:id', async ({ params, body }) => {
+    const old = serverOr404(params.id);
+    const { next, test } = await zabbixServer(body, old);
+    saveZabbix(zabbixServers().map((x) => (x.id === old.id ? next : x)));
+    engine.reload(zabbixMonitorsOf(old.id).map((m) => m.id));
+    return { ...zabbixView(), id: next.id, test };
+  });
+
+  route('DELETE', '/api/zabbix/servers/:id', ({ params }) => {
+    const old = serverOr404(params.id);
+    const used = zabbixMonitorsOf(old.id).length;
+    if (used) throw new HttpError(400, `${count(used, 'monitor')} still read${used === 1 ? 's' : ''} from ${old.name}. Delete ${used === 1 ? 'it' : 'them'} first.`);
+    saveZabbix(zabbixServers().filter((x) => x.id !== old.id));
+    return zabbixView();
+  });
+
+  // The hosts to pick from, with the monitors already showing each.
+  route('GET', '/api/zabbix/servers/:id/hosts', async ({ params }) => {
+    const sv = serverOr404(params.id);
+    const list = await zabbix.hosts(sv.id).catch(zabbixFail);
+    const have = new Map();
+    for (const m of zabbixMonitorsOf(sv.id)) {
+      const key = m.config.hostId ? `id:${m.config.hostId}` : m.config.host ? `host:${m.config.host}` : 'server';
+      have.set(key, [...(have.get(key) ?? []), m.id]);
+    }
+    return {
+      ...list,
+      serverMonitors: have.get('server') ?? [],
+      hosts: list.hosts.map((x) => ({ ...x, monitorIds: [...(have.get(`id:${x.id}`) ?? []), ...(have.get(`host:${x.host}`) ?? [])] })),
+    };
+  });
+
+  // Hosts become monitors: { server, hostIds, parentId (a monitor, 'new' =
+  // a new monitor for the server itself, or none), groupTags (tag each with
+  // its host groups), availability, severity, interval, timeout }. Hosts
+  // already shown by a monitor are skipped.
+  route('POST', '/api/zabbix/import', async ({ body, who }) => {
+    const sv = serverOr404(body.server);
+    const list = await zabbix.hosts(sv.id).catch(zabbixFail);
+    const want = new Set((Array.isArray(body.hostIds) ? body.hostIds : []).map(String));
+    const hosts = list.hosts.filter((x) => want.has(x.id));
+    if (!hosts.length) throw new HttpError(400, 'Pick at least one host');
+    const groupName = new Map(list.groups.map((g) => [g.id, g.name]));
+    const have = new Set(zabbixMonitorsOf(sv.id).flatMap((m) => [`id:${m.config.hostId}`, `host:${m.config.host}`]));
+    const severity = DOWN_SEVERITIES.includes(body.severity) ? body.severity : 'none';
+    const common = { type: 'zabbix', interval: body.interval, timeout: body.timeout ?? 30, retries: body.retries };
+    if (body.parentId != null && body.parentId !== 'new') monitorOr404(body.parentId);
+    const res = record(who, () => store.tx(() => {
+      let parentId = body.parentId == null || body.parentId === '' ? null : Number(body.parentId);
+      let parentNew = false;
+      if (body.parentId === 'new') {
+        parentId = store.createMonitor(normalizeMonitor({ ...common, name: sv.name, config: { server: sv.id } }));
+        parentNew = true;
+      }
+      // a tag per host group: the whole name if it fits, else its last part
+      const tagFor = new Map();
+      const tagOf = (gid) => {
+        if (tagFor.has(gid)) return tagFor.get(gid);
+        let name = String(groupName.get(gid) ?? '').replace(/\|/g, '/').replace(/\s+/g, ' ').trim();
+        if (name.length > 32) name = name.split('/').pop().trim().slice(0, 32);
+        let t = name ? store.findTagByName(name) : null;
+        if (name && !t) {
+          const id = store.createTag({ name, color: TAG_COLORS[store.listTags().length % TAG_COLORS.length], icon: '' });
+          t = store.getTag(id);
+        }
+        tagFor.set(gid, t?.id ?? null);
+        return t?.id ?? null;
+      };
+      const created = [];
+      const skipped = [];
+      for (const x of hosts) {
+        if (have.has(`id:${x.id}`) || have.has(`host:${x.host}`)) {
+          skipped.push(x.name);
+          continue;
+        }
+        const id = store.createMonitor(normalizeMonitor({
+          ...common,
+          name: x.name,
+          config: { server: sv.id, hostId: x.id, host: x.host, availability: body.availability !== false, severity },
+        }));
+        if (parentId) store.setParents(id, [parentId]);
+        if (body.groupTags) store.setMonitorTags(id, [...new Set(x.groupIds.map(tagOf).filter(Boolean))]);
+        created.push(id);
+      }
+      engine.reload([...created, ...(parentNew ? [parentId] : [])]);
+      return { created, skipped, parentId, parentNew };
+    }), (r) => ({
+      kind: 'monitor',
+      summary: `Added ${count(r.created.length, 'Zabbix host')} from ${sv.name}${r.parentId ? ` under ${monRef(r.parentId)}` : ''}`,
+    }));
+    iconsChanged(null);
+    return res;
+  });
+
+  // A numeric item's history for the monitor's page: { trend, points }.
+  // Only items of the monitor's own host (from its last check).
+  route('GET', '/api/monitors/:id/zabbix/history', async ({ params, query, view }) => {
+    const m = seeMonitor(params.id, view());
+    if (m.type !== 'zabbix') throw new HttpError(400, 'Not a Zabbix monitor');
+    const item = (store.getMonitorData(m.id)?.data?.items ?? []).find((i) => i.id === String(query.item));
+    if (!item) throw new HttpError(404, 'No such item on this host');
+    if (item.type !== 0 && item.type !== 3) throw new HttpError(400, 'Only numbers have a history to draw');
+    const to = Math.min(Date.now(), int(query.to, Date.now(), 0, 8.64e15));
+    const from = Math.max(0, int(query.from, to - 86400000, 0, 8.64e15));
+    if (from >= to) throw new HttpError(400, 'Empty time range');
+    return { ...await zabbix.history(m.config.server, item, { from, to }).catch(zabbixFail), units: item.units };
+  }, 'view');
 
   // ---- sign in with Google ------------------------------------------------------
 

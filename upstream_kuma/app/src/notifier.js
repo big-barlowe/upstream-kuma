@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { haRequest } from './checkers/homeassistant.js';
+import { haRequest, haServers } from './checkers/homeassistant.js';
 import { isAddon, log } from './config.js';
 
 // An alert passed to every provider:
@@ -345,6 +345,7 @@ export const providers = {
   homeassistant: {
     label: 'Home Assistant',
     fields: [
+      { key: 'server', label: 'Home Assistant', type: 'select', options: [{ value: '', label: 'The first one in Settings → Sources' }], help: 'Which Home Assistant sends it (Settings → Sources).' },
       { key: 'service', label: 'Service', placeholder: 'notify.mobile_app_my_phone', help: 'Any notify.* service, or persistent_notification.create' },
       haSound('alertSound', 'Alert sound (iPhone, optional)', 'The full file name of a sound in the Companion app: an iOS sound such as Tink.caf (import the system sounds first, in the app’s notification sound settings), one of its own .wav sounds, or one you added. Blank = the default tone.'),
       haSound('resolvedSound', 'Resolved sound (iPhone, optional)', 'For “back up” and resolved alerts. Blank = the default tone.'),
@@ -360,7 +361,7 @@ export const providers = {
         ? { title: a.title, message: a.message, notification_id: `upstream_kuma_${a.monitor?.id ?? 'test'}` }
         // a phone shows the card's header: the headline, with "Upstream Kuma · Alert" under it
         : { title: data ? headline(a).headline : a.title, message: cardText(a, { fits: bytes(HA_BYTES) }), ...(data ? { data } : {}) };
-      await haRequest(`/api/services/${domain}/${service}`, { method: 'POST', body });
+      await haRequest(`/api/services/${domain}/${service}`, { method: 'POST', body, server: cfg.server });
     },
   },
 
@@ -573,5 +574,13 @@ export async function deliver(channels, alert, { retries = RETRY_DELAYS, sleep =
 }
 
 export function providerCatalog() {
-  return Object.fromEntries(Object.entries(providers).map(([k, p]) => [k, { label: p.label, fields: p.fields, help: p.help }]));
+  return Object.fromEntries(Object.entries(providers).map(([k, p]) => [k, { label: p.label, fields: k === 'homeassistant' ? haFields(p.fields) : p.fields, help: p.help }]));
+}
+
+// The Home Assistant channel's choice of instance: the ones there are now
+// (the field is left out while there's only one).
+function haFields(fields) {
+  const list = haServers();
+  if (list.length < 2) return fields.filter((f) => f.key !== 'server');
+  return fields.map((f) => (f.key === 'server' ? { ...f, options: [{ value: '', label: `The first one (${list[0].name})` }, ...list.map((s) => ({ value: s.id, label: s.name }))] } : f));
 }

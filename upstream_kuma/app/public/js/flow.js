@@ -1,5 +1,5 @@
 import { h, svg, STATUS_LABEL, TYPE_LABEL, fmtMs, fill } from './util.js';
-import { iconSvg } from './icons.js';
+import { iconSvg, BLOB, SIGNS } from './icons.js';
 
 const NODE_W = 184;
 const NODE_H = 56;
@@ -14,8 +14,15 @@ const BADGE = { cx: 26, cy: 28, r: 15 };
 // focus or while traced, in a label under the circle.
 const GROUP = { d: 92, image: 64, glyph: 46, label: 12.5, labelRoom: 30 }; // labelRoom: the name label under it (6 + 22) and a little air
 const FONT_STACK = 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+// A Zabbix server (a Zabbix monitor with no host) showing Zabbix's mark (its
+// automatic icon) is that mark, warbling like the source and as big; its
+// hosts flow out of it. Round, and labelled like a group.
+const ZBX = { d: 64, inlet: 7 }; // inlet: streams run under the blob to this close to its middle
+const isBlob = (m) => Boolean(m?.sourceServer) && m.icon?.kind === 'builtin' && m.icon.name === m.sourceServer;
+const isRound = (m) => m?.type === 'group' || isBlob(m);
+const roundD = (m) => (isBlob(m) ? ZBX.d : GROUP.d);
 // A node's unscaled size.
-const dims = (m, nodeH) => (m?.type === 'group' ? { w: GROUP.d, h: GROUP.d, round: true } : { w: NODE_W, h: nodeH });
+const dims = (m, nodeH) => (isRound(m) ? { w: roundD(m), h: roundD(m), round: true } : { w: NODE_W, h: nodeH });
 const TEXT_X = 50;
 const TAG = { x: 12, y: 52, h: 13, pad: 5, gap: 4 };
 const TAG_FONT = '600 9px ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
@@ -163,7 +170,7 @@ function treeLayout(monitors, nodeH, scaleOf = () => 1) {
     const d = dims(m, nodeH);
     const w = d.w * s;
     const h = d.h * s;
-    pos.set(m.id, { x: PAD + slot.get(m.id) * SLOT_W + (NODE_W - w) / 2, y: mid[level.get(m.id)] - h / 2, w, h, s, round: d.round });
+    pos.set(m.id, { x: PAD + slot.get(m.id) * SLOT_W + (NODE_W - w) / 2, y: mid[level.get(m.id)] - h / 2, w, h, s, round: d.round, blob: isBlob(m) });
   }
   const xs = roots.map((r) => pos.get(r).x + pos.get(r).w / 2);
   const source = { x: (Math.min(...xs) + Math.max(...xs)) / 2, y: PAD + 14 };
@@ -172,9 +179,14 @@ function treeLayout(monitors, nodeH, scaleOf = () => 1) {
     source,
     width: PAD * 2 + slots * SLOT_W - (SLOT_W - NODE_W),
     height: mid[maxLevel] + rowH[maxLevel] / 2 + PAD,
-    stream: (from, to) => (from
-      ? curve(from.x + from.w / 2, from.y + from.h, to.x + to.w / 2, to.y)
-      : curve(source.x, source.y + 10, to.x + to.w / 2, to.y)),
+    // streams start at a card's bottom and end at its top; under Zabbix's
+    // blob they run on in, nearly to its middle (the blob covers them)
+    stream: (from, to) => {
+      const toY = to.blob ? to.y + to.h / 2 - ZBX.inlet * to.s : to.y;
+      return from
+        ? curve(from.x + from.w / 2, from.blob ? from.y + from.h / 2 + ZBX.inlet * from.s : from.y + from.h, to.x + to.w / 2, toY)
+        : curve(source.x, source.y + 10, to.x + to.w / 2, toY);
+    },
   };
 }
 
@@ -255,7 +267,7 @@ function ringLayout(monitors, nodeH, scaleOf = () => 1) {
     const m = monitorById.get(id);
     const d = dims(m, nodeH);
     const s = scaleOf(id);
-    return { w: d.w * s, h: d.h * s, below: m?.type === 'group' ? GROUP.labelRoom * s : 0 };
+    return { w: d.w * s, h: d.h * s, below: isRound(m) ? GROUP.labelRoom * s : 0 };
   };
   const centre = new Map(); // centres and sizes
   const placed = []; // what to keep clear of: each node with its label
@@ -314,10 +326,16 @@ function ringLayout(monitors, nodeH, scaleOf = () => 1) {
   const maxY = Math.max(src.y + 12, ...cs.map((c) => c.y + c.h / 2 + (c.below ?? 0)));
   const dx = PAD - minX;
   const dy = PAD - minY;
-  const pos = new Map([...centre].map(([id, c]) => [id, { x: c.x - c.w / 2 + dx, y: c.y - c.h / 2 + dy, w: c.w, h: c.h, s: scaleOf(id), round: monitorById.get(id)?.type === 'group' }]));
+  const pos = new Map([...centre].map(([id, c]) => [id, { x: c.x - c.w / 2 + dx, y: c.y - c.h / 2 + dy, w: c.w, h: c.h, s: scaleOf(id), round: isRound(monitorById.get(id)), blob: isBlob(monitorById.get(id)) }]));
   const source = { x: src.x + dx, y: src.y + dy };
   const middle = { x: dx, y: dy };
-  const box = (p) => p && { x: p.x, y: p.y, w: p.w, h: p.h, round: p.round };
+  // where streams are cut: a card's edge, or under Zabbix's blob, a small
+  // circle in its middle (the blob covers the rest, as the source does)
+  const box = (p) => {
+    if (!p?.blob) return p && { x: p.x, y: p.y, w: p.w, h: p.h, round: p.round };
+    const r = ZBX.inlet * p.s;
+    return { x: p.x + p.w / 2 - r, y: p.y + p.h / 2 - r, w: 2 * r, h: 2 * r, round: true };
+  };
   return {
     pos,
     source,
@@ -524,6 +542,10 @@ function subline(m) {
   if (m.type === 'minecraft' && /players/.test(m.msg)) return `${m.msg.split(' · ')[0]} · ${fmtMs(m.ping)}`;
   // SNMP: the values picked for the card (the check's message)
   if (m.type === 'snmp' && m.msg && m.msg !== 'SNMP OK') return m.msg;
+  // Zabbix: CPU and memory, or its open problems (the check's message)
+  if (m.type === 'zabbix' && m.msg) return m.msg;
+  // Home Assistant: the entity's state
+  if (m.type === 'ha_entity' && /^State: /.test(m.msg ?? '')) return `${m.msg.slice(7)} · ${fmtMs(m.ping)}`;
   return `${TYPE_LABEL[m.type]} · ${fmtMs(m.ping)}`;
 }
 
@@ -542,13 +564,7 @@ function subline(m) {
 
 // docs/brand/node.svg: rim, water and core, centred on HOLE.c (in its own
 // 205-unit box) and drawn HOLE.scale times that size.
-const HOLE = {
-  c: [104, 106],
-  scale: 0.36,
-  rim: 'M162.999 155.053C125.999 180.553 90.4989 172.285 70.9989 167.553C43.9989 161.002 3.49887 125.053 41.4988 72.0532C92.196 1.34393 144.999 49.9701 150.499 54.5532C156.499 59.5532 203.671 127.022 162.999 155.053Z',
-  water: 'M149.482 143.61C120.774 163.466 93.2302 157.027 78.1003 153.343C57.1512 148.241 25.7277 120.249 55.2115 78.9797C94.5469 23.9202 135.516 61.7842 139.784 65.3529C144.439 69.2463 181.04 121.782 149.482 143.61Z',
-  core: 'M128.847 128.367C112.684 139.398 97.1761 135.822 88.6576 133.775C76.8627 130.94 59.1705 115.389 75.7706 92.4617C97.9175 61.8731 120.984 82.9086 123.387 84.8912C126.008 87.0542 146.615 116.241 128.847 128.367Z',
-};
+const HOLE = { c: [104, 106], scale: 0.36, ...BLOB };
 
 // Frames of a path whose edge warbles: every point (control points too, so
 // the curves stay smooth) is pushed in or out from the centre by two waves
@@ -611,6 +627,27 @@ export function sourceLayers() {
     rim: [svg('path', { class: 'hole-rim', d: HOLE.rim }, warble(f.rim, '7s'))],
     over: [svg('path', { class: 'hole-water', d: HOLE.water }, warble(f.water, '5s')), svg('path', { class: 'hole-core', d: HOLE.core })],
   };
+}
+
+// A source's mark (Zabbix's or Home Assistant's: node.svg's blob in its
+// colours with its sign) for the node of a monitor watching that source
+// itself (`sourceServer`), centred at c, c, at the source's size and
+// warbling like it. Colours are CSS (.blob-<kind>).
+function sourceBlob(c, kind) {
+  const [cx, cy] = HOLE.c;
+  const s = HOLE.scale;
+  const f = holeWarble();
+  // Two of the rim and water: warbling, and still and grey for when it's
+  // down, blocked or paused (CSS shows one; nothing shown repaints).
+  return svg('g', { class: `node-badge source-blob blob-${kind}`, transform: `translate(${c - cx * s} ${c - cy * s}) scale(${s})` },
+    svg('g', { class: 'blob-live' },
+      svg('path', { class: 'blob-rim', d: HOLE.rim }, warble(f.rim, '7s')),
+      svg('path', { class: 'blob-water', d: HOLE.water }, warble(f.water, '5s'))),
+    svg('g', { class: 'blob-dry' },
+      svg('path', { class: 'blob-rim', d: HOLE.rim }),
+      svg('path', { class: 'blob-water', d: HOLE.water })),
+    svg('path', { class: 'blob-core', d: HOLE.core }),
+    SIGNS[kind] ? svg('path', { class: 'blob-sign', d: SIGNS[kind] }) : null);
 }
 
 function sourceHole(x, y, focused) {
@@ -819,7 +856,7 @@ export class FlowView {
       const keep = new Set([focus, ...rel.up.keys(), ...rel.down.keys()]);
       shown = monitors.filter((m) => keep.has(m.id)).map((m) => ({ ...m, parents: m.parents.filter((p) => keep.has(p)), allParents: m.parents }));
     }
-    const key = JSON.stringify([this.mode, focus, shown.map((m) => [m.id, m.name, m.type === 'group', m.parents, iconKey(m.icon), m.tagList?.map((t) => t.name + t.color)])]);
+    const key = JSON.stringify([this.mode, focus, shown.map((m) => [m.id, m.name, isRound(m) + isBlob(m), m.parents, iconKey(m.icon), m.tagList?.map((t) => t.name + t.color)])]);
     if (key !== this.topology) this.#build(shown, key, focus, rel);
     this.#paint(monitors);
   }
@@ -868,9 +905,10 @@ export class FlowView {
 
     for (const m of monitors) {
       const { x, y, s: scale } = pos.get(m.id);
-      const group = m.type === 'group';
-      const W = group ? GROUP.d : NODE_W;
-      const H = group ? GROUP.d : nodeH;
+      const group = isRound(m);
+      const blob = isBlob(m);
+      const W = group ? roundD(m) : NODE_W;
+      const H = group ? roundD(m) : nodeH;
       // where ripples start: the badge, or a group's whole circle
       const badge = group ? { cx: W / 2, cy: W / 2, r: W / 2 } : BADGE;
       // corners: on a circle, where 45° meets the rim
@@ -909,7 +947,7 @@ export class FlowView {
         title,
         svg('rect', { class: 'sel-ring', x: -4, y: -4, width: W + 8, height: H + 8, rx: group ? W / 2 + 4 : 18 }),
         pool,
-        group
+        blob ? sourceBlob(W / 2, m.sourceServer) : group
           ? svg('g', { class: `node-badge group-badge${m.icon ? ` kind-${m.icon.kind}` : ''}` },
             iconSvg(m.icon, W / 2, W / 2, m.icon?.kind === 'image' ? GROUP.image : GROUP.glyph, 'group-clip') ?? svg('circle', { class: 'dot', cx: W / 2, cy: W / 2, r: 7 }))
           : svg('g', { class: `node-badge${m.icon ? ` kind-${m.icon.kind}` : ''}` },
@@ -980,7 +1018,7 @@ export class FlowView {
         g.addEventListener('focus', scroll(true));
         g.addEventListener('blur', scroll(false));
       }
-      this.nodeEls.set(m.id, { g, inner, pool, title, sub, role, tags: m.tagList ?? [], s: scale, badge, expandAt, label: groupLabel, text });
+      this.nodeEls.set(m.id, { g, inner, pool, title, sub, role, tags: m.tagList ?? [], s: scale, badge, expandAt, label: groupLabel, text, still: blob });
     }
 
     const hole = sourceHole(srcX, srcY, focus === SOURCE);
@@ -1483,11 +1521,12 @@ export class FlowView {
       const sel = this.selected.has(id) ? ' selected' : '';
       const sev = m.sev && m.sev !== 'info' ? ` sev-${m.sev}` : '';
       Object.assign(n, { status: m.status, sev: m.status === 'up' && sev ? m.sev : null, context: Boolean(m.context), selected: Boolean(sel) });
-      g.setAttribute('class', `node ${m.status} type-${m.type}${role}${sel}${sev}${m.context ? ' context' : ''}${off ? ' offscreen' : ''}`);
+      g.setAttribute('class', `node ${m.status} type-${m.type}${isBlob(m) ? ' blob-node' : ''}${role}${sel}${sev}${m.context ? ' context' : ''}${off ? ' offscreen' : ''}`);
       const t = n.text;
       t.subFull = subline(m);
-      t.subFit = m.type === 'group' ? t.subFull : fitText(t.subFull, subRoom(t.multi), SUB_FONT);
-      if (m.type === 'group') sub.textContent = t.subFull;
+      const round = isRound(m);
+      t.subFit = round ? t.subFull : fitText(t.subFull, subRoom(t.multi), SUB_FONT);
+      if (round) sub.textContent = t.subFull;
       else marquee(sub, t.subFull, t.subFit, t.multi ? 'sub-clip-multi' : 'sub-clip', SUB_FONT, t.hover);
       const issues = (m.issues ?? []).map((i) => `\n⚠ ${i.name}${i.value ? `: ${i.value}` : ''}`).join('');
       title.textContent = `${m.name} — ${STATUS_LABEL[m.status]}${m.msg ? `\n${m.msg}` : ''}${issues}${tags.length ? `\nTags: ${tags.map((t) => t.name).join(', ')}` : ''}`;
@@ -1551,13 +1590,14 @@ export class FlowView {
       const b = this.boxes.get(id);
       if (n.off || !b || !n.status) continue;
       const s = n.s;
-      if (n.status === 'up' && !n.context) {
+      if (n.status === 'up' && !n.context && !n.still) { // Zabbix's blob warbles instead
         if (!ripples.has(s)) ripples.set(s, []);
         ripples.get(s).push([b.x + n.badge.cx * s, b.y + n.badge.cy * s, n.badge.r]);
       }
-      const pulse = n.status === 'down' ? PULSE.down : n.sev ? PULSE[n.sev] : null;
+      // Zabbix's blob turns grey instead of pulsing
+      const pulse = n.still ? null : n.status === 'down' ? PULSE.down : n.sev ? PULSE[n.sev] : null;
       if (pulse) pulses.push({ ...pulse, b, s });
-      if (pulse || (n.label && n.status === 'up' && !n.context)) holes.push({ n, b, s });
+      if (pulse || (n.label && n.status === 'up' && !n.context && !n.still)) holes.push({ n, b, s });
     }
     const labels = [...this.nodeEls.values()].filter((n) => n.label && !n.off).map((n) => n.label);
     this.drawn = { ripples, pulses, holes, labels };

@@ -1362,6 +1362,130 @@ body.phone .action-undo-btn { padding-inline: 9px; }
 .reading-where { color: var(--foam); }
 .reading-where-note { color: var(--faint); font-family: var(--font); }
 
+/* ---- Zabbix (zabbix.js) ------------------------------------------------------- */
+/* A source's own monitor in Flows (sourceBlob() in flow.js): a Zabbix server
+   or Home Assistant itself is drawn as its mark, so the circle stays
+   invisible (it still takes clicks). Like the source, it has no outline but
+   on hover, keyboard focus or while traced, and no ripples or pulses
+   (#collectWater). Down, blocked or paused, it's grey and still: what flows
+   out of it is blocked and the streams dry. */
+.flow-svg .node.blob-node .pool { fill: transparent !important; stroke: none !important; filter: none !important; }
+.flow-svg .blob-rim { stroke: none; stroke-width: 6; }
+.flow-svg .blob-sign { fill: #fff; }
+.flow-svg .blob-zabbix .blob-rim { fill: #8c3237; }
+.flow-svg .blob-zabbix .blob-water { fill: #d8000c; }
+.flow-svg .blob-zabbix .blob-core { fill: #f5646d; }
+.flow-svg .blob-homeassistant .blob-rim { fill: #949494; }
+.flow-svg .blob-homeassistant .blob-water { fill: #f3f3f3; }
+.flow-svg .blob-homeassistant .blob-core { fill: #18bcf2; }
+.flow-svg .blob-dry { display: none; }
+.flow-svg .node.blob-node:is(.down, .blocked, .paused) .blob-live { display: none; }
+.flow-svg .node.blob-node:is(.down, .blocked, .paused) .blob-dry { display: inline; }
+.flow-svg .node.blob-node:is(.down, .blocked, .paused) .blob-rim { fill: #334155; }
+.flow-svg .node.blob-node:is(.down, .blocked, .paused) .blob-water { fill: #475569; }
+.flow-svg .node.blob-node:is(.down, .blocked, .paused) .blob-core { fill: #64748b; }
+.flow-svg .node.blob-node:is(.down, .blocked, .paused) .blob-sign { fill: #cbd5e1; }
+.flow-svg .node.blob-node:is(.down, .blocked, .paused) .node-badge > :not(circle) { opacity: 1; }
+.flow-svg .node.blob-node:is(:hover, :focus, .focused) .blob-rim { stroke: var(--foam); }
+.flow-svg .node.blob-node.focused .blob-rim { stroke-width: 9; }
+/* Zabbix's six severities, on the same scale as problem severity */
+.zbx-sev { display: inline-block; flex: none; font-size: 0.7rem; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid; white-space: nowrap; letter-spacing: 0.02em; --sev: var(--faint); color: color-mix(in srgb, var(--sev) 55%, white); border-color: color-mix(in srgb, var(--sev) 60%, transparent); background: color-mix(in srgb, var(--sev) 14%, transparent); }
+.zbx-sev.s1 { --sev: var(--sev-info); }
+.zbx-sev.s2 { --sev: var(--sev-warning); }
+.zbx-sev.s3 { --sev: #fb923c; }
+.zbx-sev.s4 { --sev: #f87171; }
+.zbx-sev.s5 { --sev: var(--sev-severe); background: color-mix(in srgb, var(--sev) 32%, transparent); color: #fff; }
+.zbx-problems { display: grid; gap: 2px; margin-bottom: 8px; }
+.zbx-problem { display: flex; align-items: baseline; gap: 10px; padding: 6px 2px; border-bottom: 1px solid var(--border-soft); min-width: 0; font-size: 0.9rem; }
+.zbx-problem:last-child { border-bottom: 0; }
+.zbx-problem.suppressed { opacity: 0.55; }
+.zbx-problem-name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.zbx-problem-meta { flex: none; white-space: nowrap; }
+.zbx-summary-problems { margin-top: 10px; }
+.zbx-summary-problems h5 { margin: 0 0 4px; font-size: 0.75rem; color: var(--faint); text-transform: uppercase; letter-spacing: 0.05em; font-weight: 600; }
+.zbx-summary-problems .zbx-problem { font-size: 0.82rem; padding: 4px 0; }
+.zbx-summary-problems .zbx-problem-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.zbx-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.zbx-chips .chip { padding: 1px 8px; font-size: 0.8rem; }
+.zbx-if-error { max-width: 60ch; overflow-wrap: anywhere; }
+.zbx-ok { color: var(--up); }
+.zbx-err { color: var(--down); }
+
+/* the Items page */
+.zbx-items-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
+.zbx-search { flex: 1 1 260px; max-width: 420px; }
+.zbx-pick-note { background: rgba(56, 189, 248, 0.08); border-color: rgba(56, 189, 248, 0.4); }
+.zbx-group + .zbx-group { border-top: 1px solid var(--border-soft); }
+.zbx-group-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 10px 2px; background: none; border: 0; color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.zbx-group-head:hover { color: var(--water); }
+.zbx-caret { display: inline-block; width: 1em; flex: none; color: var(--faint); font-size: 0.8em; }
+table.zbx-items { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.zbx-items td { padding: 7px 8px; border-top: 1px solid rgba(25, 64, 95, 0.5); vertical-align: top; }
+.zbx-items tr.zbx-chart-row td { border-top: 0; padding-top: 0; }
+.zbx-item-name { display: inline-flex; align-items: baseline; gap: 4px; color: var(--text); text-align: left; font-weight: 500; }
+button.zbx-item-name:hover { color: var(--water); }
+.zbx-items .linkish.zbx-item-name { font-size: inherit; padding: 0; }
+.zbx-key { margin-left: calc(1em + 4px); overflow-wrap: anywhere; }
+.zbx-value { font-variant-numeric: tabular-nums; overflow-wrap: break-word; max-width: 40ch; }
+.zbx-unsupported .zbx-value { color: var(--faint); font-style: italic; }
+.zbx-item.open td { background: rgba(56, 189, 248, 0.04); }
+/* + Problem shows on the row under the pointer (always on touch, and when picking) */
+.zbx-item .zbx-pick { opacity: 0; transition: opacity 0.12s; }
+.zbx-item:hover .zbx-pick, .zbx-item:focus-within .zbx-pick, .zbx-items-page.picking .zbx-pick { opacity: 1; }
+@media (hover: none) { .zbx-item .zbx-pick { opacity: 1; } }
+
+/* an item's history */
+.zbx-chart { margin: 4px 0 10px calc(1em + 4px); display: grid; gap: 6px; }
+.zbx-chart .chart-tabs { justify-self: start; }
+.zbx-plot { min-height: 40px; }
+.zbx-plot-wrap { position: relative; overflow-x: auto; }
+.zbx-svg { display: block; touch-action: pan-y; }
+.zbx-grid line { stroke: var(--border); stroke-width: 1; stroke-dasharray: 2 4; }
+.zbx-grid text, .zbx-xlabel { fill: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.zbx-line { fill: none; stroke: var(--water); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.zbx-band { fill: var(--water); opacity: 0.14; stroke: none; }
+.zbx-hover line { stroke: var(--muted); stroke-width: 1; }
+.zbx-hover circle { fill: var(--water); stroke: var(--panel-solid); stroke-width: 2; }
+.zbx-tip { position: absolute; top: 0; transform: translateX(-50%); background: var(--panel-solid); border: 1px solid var(--border); border-radius: 8px; padding: 4px 8px; font-size: 0.8rem; pointer-events: none; white-space: nowrap; box-shadow: var(--shadow); }
+
+/* Settings → Zabbix */
+.zbx-server-form { display: grid; gap: 10px; }
+.zbx-picker .card-head { flex-wrap: wrap; gap: 8px; }
+.zbx-picker .card-head select { width: auto; max-width: 100%; margin-left: auto; }
+/* Settings → Sources (sources.js): a row per source, with its mark */
+.sources .source-row { display: flex; align-items: center; gap: 14px; padding: 12px 0; border-top: 1px solid var(--border-soft); }
+.sources .card-head + .source-row { border-top: none; }
+.blob-mark { flex: none; display: block; }
+.source-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.source-main .mono { overflow-wrap: anywhere; }
+.source-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+.source-badge { font-size: 11px; font-weight: 600; color: var(--water); border: 1px solid rgba(56, 189, 248, 0.4); border-radius: 999px; padding: 0 7px; }
+.source-actions { display: flex; gap: 6px; flex: none; }
+.sources .source-form { border-top: 1px solid var(--border-soft); padding: 12px 0; display: grid; gap: 10px; }
+.source-form-head { display: flex; align-items: center; gap: 10px; }
+.source-choices { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 4px 0 12px; }
+.source-choice { display: flex; align-items: center; gap: 10px; text-align: left; padding: 8px 14px 8px 10px; border-radius: 12px; border: 1px solid var(--border-soft); background: var(--panel-solid); color: var(--text); cursor: pointer; font: inherit; }
+.source-choice:hover, .source-choice:focus-visible { border-color: var(--foam); }
+.source-choice > span { display: grid; }
+.zbx-test-result:empty { display: none; }
+.zbx-filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.zbx-filters > input, .zbx-filters > select { width: auto; }
+.zbx-host-search { flex: 1 1 220px; max-width: 360px; }
+.zbx-hosts-scroll { max-height: 460px; overflow-y: auto; border: 1px solid var(--border-soft); border-radius: 10px; }
+table.zbx-hosts { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+.zbx-hosts th { position: sticky; top: 0; z-index: 1; background: var(--panel-solid); text-align: left; color: var(--faint); font-weight: 500; font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.04em; padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.zbx-hosts td { padding: 7px 10px; border-bottom: 1px solid rgba(25, 64, 95, 0.5); vertical-align: top; }
+.zbx-hosts th:first-child, .zbx-hosts td:first-child { width: 28px; padding-right: 0; }
+.zbx-hosts tr.on td { background: rgba(56, 189, 248, 0.07); }
+.zbx-hosts tr.zbx-added td { color: var(--muted); }
+.zbx-hosts tr.zbx-disabled td { opacity: 0.6; }
+.zbx-add-opts { display: grid; gap: 4px; margin-top: 14px; }
+.zbx-add-row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
+.zbx-sev-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
+.zbx-sev-field select { width: auto; }
+.zbx-add-row .check { align-items: center; }
+.zbx-add-row input[type=number] { width: 90px; }
+
 /* ---- phones (body.phone, set from app.js) -------------------------------------
    The counts at the top, a menu at the bottom, Flows filling everything
    between, and the monitor list, the filter and a monitor's details as sheets
@@ -1646,3 +1770,18 @@ table.users-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; 
 .push-right { margin-right: auto; order: -1; }
 .sso-redirect { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 8px 12px; border: 1px dashed var(--border); border-radius: 10px; }
 .sso-redirect code { word-break: break-all; font-size: 0.82rem; }
+
+/* Zabbix items: the name on its own line, then value, age and + Problem */
+body.phone .zbx-items tr.zbx-item { display: grid; grid-template-columns: 1fr auto auto; align-items: center; column-gap: 10px; border-top: 1px solid rgba(25, 64, 95, 0.5); padding: 4px 0; }
+body.phone .zbx-items tr.zbx-item td { border: 0; padding: 3px 6px; }
+body.phone .zbx-items tr.zbx-item td:first-child { grid-column: 1 / -1; }
+body.phone .zbx-items tr.zbx-chart-row td { display: block; }
+body.phone .zbx-chart { margin-left: 0; }
+body.phone .zbx-items tr.zbx-item.open { background: rgba(56, 189, 248, 0.04); }
+body.phone .zbx-items tr.zbx-item.open td { background: none; }
+/* Sources: the buttons go under the text */
+body.phone .sources .source-row { flex-wrap: wrap; align-items: flex-start; }
+body.phone .sources .source-main { flex-basis: calc(100% - 54px); }
+body.phone .sources .source-actions { width: 100%; padding-left: 54px; }
+.picker-title { display: flex; align-items: center; gap: 10px; }
+.picker-title h2 { margin: 0; }

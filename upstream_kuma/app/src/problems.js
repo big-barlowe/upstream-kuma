@@ -6,8 +6,9 @@
 //   readings   [{ source, oid?, op, values?, value?, label?, names? }]: ways to
 //              read the value. Devices differ (a standard MIB, or each vendor's
 //              own), so a monitor uses the first reading it answers.
-//                source  'oid' (an SNMP GET) or 'cpu' | 'memory' | 'disk' (%,
-//                        from what the SNMP check collects; disk = the fullest)
+//                source  'oid' (an SNMP GET), 'item' (a Zabbix item, by `key`)
+//                        or 'cpu' | 'memory' | 'disk' (%, from what the SNMP
+//                        or Zabbix check collects; disk = the fullest)
 //                op      'in' | 'not-in' (values) or '<' '<=' '>' '>=' (value)
 //                names   { "5": "battery" }, for values no loaded MIB names
 //                where   { sysObjectId?, monitorIds? }: only devices of that
@@ -18,11 +19,14 @@
 
 import { HttpError } from './validate.js';
 import { isOid } from './snmp.js';
+import { standardValues } from './zabbix.js';
 import { parseTagExpr } from '../public/js/filter.js';
 import { ruleTagTest, SEVERITIES } from '../public/js/rules.js';
 
 export { SEVERITIES };
-export const SOURCES = ['oid', 'cpu', 'memory', 'disk'];
+export const SOURCES = ['oid', 'item', 'cpu', 'memory', 'disk'];
+// The monitor types that have values to read.
+export const READABLE = new Set(['snmp', 'zabbix']);
 export const OPS = ['in', 'not-in', '<', '<=', '>', '>='];
 const MAX_READINGS = 20;
 
@@ -50,6 +54,7 @@ export function readValue(reading, { probe = {}, data = null } = {}) {
     return { value: got.value, text: named ? `${named} (${got.value})` : got.text ?? String(got.value) };
   }
   if (!data) return null;
+  if (data.items) return zabbixValue(reading, data.items);
   if (reading.source === 'cpu') {
     return data.cpu?.load == null ? null : { value: data.cpu.load, text: `CPU ${data.cpu.load}%` };
   }
@@ -65,6 +70,22 @@ export function readValue(reading, { probe = {}, data = null } = {}) {
     const worst = disks.reduce((a, b) => (b.v > a.v ? b : a));
     return { value: worst.v, text: `${worst.name} ${worst.v}% full` };
   }
+  return null;
+}
+
+// The same from a Zabbix host's items.
+function zabbixValue(reading, items) {
+  if (reading.source === 'item') {
+    const it = items.find((i) => i.key === reading.key);
+    if (!it || it.value == null || it.error) return null;
+    const named = reading.names?.[String(it.value)] ?? it.map?.[String(it.value)];
+    const text = named ? `${named} (${it.value})` : `${it.value}${it.units && typeof it.value === 'number' ? ` ${it.units}` : ''}`;
+    return { value: it.value, text };
+  }
+  const std = standardValues(items);
+  if (reading.source === 'cpu') return std.cpu == null ? null : { value: std.cpu, text: `CPU ${std.cpu}%` };
+  if (reading.source === 'memory') return std.memory == null ? null : { value: std.memory, text: `Memory ${std.memory}%` };
+  if (reading.source === 'disk') return std.disks.length ? { value: std.disks[0].value, text: `${std.disks[0].name} ${std.disks[0].value}% full` } : null;
   return null;
 }
 
@@ -121,6 +142,11 @@ function normalizeReading(r, i) {
     const oid = text(r.oid, 400).replace(/^\./, '');
     if (!isOid(oid)) throw new HttpError(400, `${where}: "${oid}" is not an OID`);
     out.oid = oid;
+  }
+  if (source === 'item') {
+    const key = text(r.key, 500);
+    if (!key) throw new HttpError(400, `${where}: give the Zabbix item key`);
+    out.key = key;
   }
   if (op === 'in' || op === 'not-in') {
     const values = (Array.isArray(r.values) ? r.values : String(r.values ?? '').split(','))

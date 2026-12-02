@@ -94,7 +94,7 @@ These columns apply to every monitor type. The same reference, built from the im
 |---|---|---|---|
 | `key` | text | the name | See [above](#the-hierarchy-key-and-parents). |
 | `name` | text | | **Required.** Rows are matched to existing monitors by name in update and skip mode. |
-| `type` | `group`, `http`, `tcp`, `ping`, `dns`, `ha_entity`, `minecraft`, `snmp`, `push` | | Required for new monitors. In update mode, a blank or missing `type` keeps the current one. |
+| `type` | `group`, `http`, `tcp`, `ping`, `dns`, `ha_entity`, `minecraft`, `snmp`, `zabbix`, `push` | | Required for new monitors. In update mode, a blank or missing `type` keeps the current one. |
 | `parents` | list | none | Keys or names, separated by `\|`. |
 | `parent_mode` | `all`, `any` | `all` | `all`: blocked when any parent is down. `any`: blocked only when every parent is down (redundant paths). |
 | `active` | true/false | `true` | `false` = paused. |
@@ -178,7 +178,8 @@ The remaining columns are the settings of particular monitor types. A filled-in 
 
 | Column | Notes |
 |---|---|
-| `entity_id` | **Required.** e.g. `binary_sensor.nas_online`. |
+| `ha_server` | The Home Assistant, by its name in **Settings → Sources**. Blank = the first one (the add-on's own, or `HA_URL`'s). |
+| `entity_id` | e.g. `binary_sensor.nas_online`. Blank = Home Assistant itself: up while its API answers (Flows draws it as Home Assistant's mark, with its entities flowing out of it). |
 | `expected_state` | Comma-separated states that count as up, e.g. `on, home`. Blank = up unless `unavailable` or `unknown`. |
 
 ### `minecraft` (Java Edition server)
@@ -199,6 +200,16 @@ The remaining columns are the settings of particular monitor types. A filled-in 
 | `snmp_oids` | Extra values to read and show, as `Label = OID`, separated by `;` or new lines, e.g. `Temperature = 1.3.6.1.4.1.9.9.13.1.3.1.3.1; Fan = 1.3.6.1.4.1.9.9.13.1.4.1.3.1`. |
 | `snmp_hide` | What **Customize** left off the monitor's page, separated by `\|`: `fact:contact`, `fact:objectId` (also `name`, `location`, `uptime`, `descr`), `if:<interface name>`, `res:cpu`, `res:<memory or disk name>`, `section:interfaces`, `section:resources`, `section:values`. |
 | `snmp_card` | Up to two values for the card in Flows, separated by `\|`: `name`, `location`, `uptime`, `ifs` (links up), `cpu`, `memory`, `disk:<name>`, `if:<interface name>` (its traffic), `value:<OID>` (one of `snmp_oids`). Blank = name and links up. |
+
+### `zabbix` (a host Zabbix monitors)
+
+| Column | Notes |
+|---|---|
+| `zabbix_server` | The Zabbix server, by its name in **Settings → Sources** (add it there first; its address and token aren't in the file). Blank = the only one there is. |
+| `zabbix_host` | The host's name in Zabbix (its technical *host name*, not the visible name). Blank, with no `zabbix_host_id`, makes a monitor for the Zabbix server itself: up while its API answers. |
+| `zabbix_host_id` | The host's id in Zabbix. Optional: tried first, then `zabbix_host`, so an export still finds its hosts in a rebuilt Zabbix. |
+| `zabbix_availability` | `true` (default) = down when Zabbix can't reach the host. |
+| `zabbix_severity` | Down while the host has an open problem at least this bad: `disaster`, `high`, `average`, `warning`, `information`, or `none` (never, the default: only when Zabbix can't reach it). |
 
 ### `push`
 

@@ -2,6 +2,7 @@
 import { MONITOR_TYPES } from './checkers/index.js';
 import { parseExtraOids, CARD_MAX } from './checkers/snmp.js';
 import { validateIconSpec } from './icons.js';
+import { DOWN_SEVERITIES } from './zabbix.js';
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -42,6 +43,9 @@ export function normalizeMonitor(body, existing) {
       if (!Array.isArray(v) || v.length > 2000 || v.some((x) => typeof x !== 'string' || x.length > 300)) throw new HttpError(400, `${key} must be a list of names`);
     }
     if ((config.card?.length ?? 0) > CARD_MAX) throw new HttpError(400, `The card can show at most ${CARD_MAX} values`);
+  }
+  if (type === 'zabbix' && config.severity && !DOWN_SEVERITIES.includes(config.severity)) {
+    throw new HttpError(400, `Zabbix severity must be one of ${DOWN_SEVERITIES.join(', ')}`);
   }
   return {
     name,

@@ -17,6 +17,24 @@ export function parseStatusCodes(spec) {
   return (code) => ranges.some(([lo, hi]) => code >= lo && code <= hi);
 }
 
+// Node's connection errors can come without a message: a host with several
+// addresses (IPv4 and IPv6) that all refuse throws an AggregateError whose
+// own message is empty. Name the failure and the host instead.
+const NET_ERRORS = {
+  ECONNREFUSED: 'Connection refused',
+  ECONNRESET: 'Connection reset',
+  ETIMEDOUT: 'Connection timed out',
+  EHOSTUNREACH: 'Host unreachable',
+  ENETUNREACH: 'Network unreachable',
+  ENOTFOUND: 'No such host',
+  EAI_AGAIN: 'Name lookup failed',
+};
+export function netError(err, host) {
+  if (err?.message) return err;
+  const code = err?.code ?? err?.errors?.[0]?.code;
+  return Object.assign(new Error(`${NET_ERRORS[code] ?? code ?? 'Connection failed'} (${host})`), { code });
+}
+
 // Resolves { code, headers, url (after redirects), body: Buffer, size }. The
 // body is truncated to `opts.maxBody`; `size` is the full length.
 export function request(url, opts, redirectsLeft = MAX_REDIRECTS) {
@@ -46,7 +64,7 @@ export function request(url, opts, redirectsLeft = MAX_REDIRECTS) {
       res.on('error', reject);
     });
     req.on('timeout', () => req.destroy(new Error(`Timed out after ${opts.timeoutMs / 1000}s`)));
-    req.on('error', reject);
+    req.on('error', (err) => reject(netError(err, u.host)));
     if (opts.body) req.write(opts.body);
     req.end();
   });

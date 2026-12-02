@@ -2,6 +2,8 @@ import { api, h, toast, TYPE_LABEL, fill } from './util.js';
 import { GLYPHS, iconEl, glyphPreview } from './icons.js';
 import { tagPill, newTagDialog, tagIconView, colorPicker } from './tags.js';
 import { matchRules } from './rules.js';
+import { zabbixFields } from './zabbix.js';
+import { haFields } from './homeassistant.js';
 
 export const TYPE_FIELDS = {
   group: [],
@@ -26,13 +28,31 @@ export const TYPE_FIELDS = {
     { key: 'server', label: 'Resolver (optional)', placeholder: '1.1.1.1' },
     { key: 'expected', label: 'Expected value contains (optional)', help: 'SRV records read as target:port, e.g. mc.example.net:25565. Their hostname looks like _minecraft._tcp.example.net.' },
   ],
+  // the instance and entity are haFields() (homeassistant.js)
   ha_entity: [
-    { key: 'entityId', label: 'Entity ID', placeholder: 'binary_sensor.nas_online', required: true },
-    { key: 'expectedState', label: 'Expected state (optional)', placeholder: 'on, home', help: 'Comma separated. Blank = up unless "unavailable" or "unknown".' },
+    { key: 'expectedState', label: 'Expected state (optional)', placeholder: 'on, home', help: 'For an entity: comma separated. Blank = up unless "unavailable" or "unknown".' },
   ],
   minecraft: [
     { key: 'host', label: 'Server address', placeholder: 'mc.example.net', required: true, help: 'What you type into Minecraft. Its SRV record is followed automatically.' },
     { key: 'port', label: 'Port (optional)', type: 'number', placeholder: '25565', help: 'Leave blank to use the SRV record (or 25565 without one). Setting a port skips the SRV lookup, as it does in the game.' },
+  ],
+  zabbix: [
+    { key: 'availability', label: 'Down when Zabbix can’t reach it (its agent, SNMP or other interfaces stop answering)', type: 'checkbox', def: true },
+    {
+      key: 'severity',
+      label: 'Down while it has an open problem of',
+      type: 'select',
+      def: 'none',
+      options: [
+        { value: 'none', label: 'Never (problems alone don’t make it down)' },
+        { value: 'disaster', label: 'Disaster' },
+        { value: 'high', label: 'High or Disaster' },
+        { value: 'average', label: 'Average or worse' },
+        { value: 'warning', label: 'Warning or worse' },
+        { value: 'information', label: 'Information or worse' },
+      ],
+      help: 'Lesser problems still show on its page, and problem definitions can read any of its items.',
+    },
   ],
   snmp: [
     { key: 'host', label: 'Host', placeholder: '192.168.1.2', required: true },
@@ -44,15 +64,19 @@ export const TYPE_FIELDS = {
   push: [],
 };
 
+// monitor types that read from a source (Settings → Sources)
+const NEEDS_SOURCE = { ha_entity: 'homeassistant', zabbix: 'zabbix' };
+
 const TYPE_HELP = {
   group: 'A folder. It has no check of its own and never blocks what is inside it; its status is the worst of its contents.',
   http: 'Requests a URL and checks the status code, optionally a keyword in the body.',
   tcp: 'Opens a TCP connection to a host and port.',
   ping: 'Sends an ICMP ping.',
   dns: 'Resolves a DNS record.',
-  ha_entity: 'Watches a Home Assistant entity state.',
+  ha_entity: 'Watches a Home Assistant entity’s state, or with no entity Home Assistant itself.',
   minecraft: 'Asks a Minecraft: Java Edition server for its status, the same way the multiplayer server list does, so it is only up when the server actually answers. Shows players online and the version. Bedrock servers are not supported.',
   push: 'Passive: something else calls the push URL. Down if no push arrives within the interval.',
+  zabbix: 'A host your Zabbix server already monitors. Zabbix keeps checking it; this reads what Zabbix found (can it reach the host, its open problems, the latest value of each item) and shows it here, in the hierarchy and in alerts.',
   snmp: 'Asks a device for its SNMP system information (v1 or v2c). Up when it answers. Each check also collects what the device advertises: its interfaces with traffic rates, and CPU, memory and disks where it offers them. Click the monitor to see them.',
 };
 
@@ -61,10 +85,10 @@ export function field(f, value, onChange) {
   let input;
   if (f.type === 'select') {
     input = h('select', { id, onchange: (e) => onChange(e.target.value) },
-      f.options.map((o) => h('option', { value: o, selected: (value ?? f.def) === o }, typeof o === 'string' ? o : o.label)));
+      f.options.map((o) => h('option', { value: o.value ?? o, selected: (value ?? f.def) === (o.value ?? o) }, typeof o === 'string' ? o : o.label)));
   } else if (f.type === 'checkbox') {
     return h('label', { class: 'check' },
-      h('input', { type: 'checkbox', id, checked: Boolean(value), onchange: (e) => onChange(e.target.checked) }),
+      h('input', { type: 'checkbox', id, checked: Boolean(value ?? f.def), onchange: (e) => onChange(e.target.checked) }),
       h('span', null, f.label));
   } else if (f.type === 'textarea') {
     input = h('textarea', { id, rows: 3, placeholder: f.placeholder || '', value: value ?? '', oninput: (e) => onChange(e.target.value) });
@@ -352,9 +376,44 @@ export async function renderMonitorForm(root, { state, id, presetParent, navigat
   const tagsBox = h('div', { class: 'field' });
   const alertsBox = h('div', { class: 'alert-route' });
 
+  // a picked host or entity names a monitor that has no name yet
+  const autoName = (name) => {
+    const input = form.querySelector('#f-name');
+    if (!draft.name.trim() || draft.name === draft.autoName) {
+      draft.name = name;
+      draft.autoName = name;
+      if (input) input.value = name;
+    }
+  };
+
+  // Home Assistant and Zabbix monitors are offered once that source is
+  // connected (Settings → Sources); a monitor's own type always is.
+  let connected = null; // the kinds with a source, once known
+  const typeHint = h('small');
+  const typeOptions = () => {
+    const hidden = Object.keys(NEEDS_SOURCE).filter((k) => k !== draft.type && !connected?.has(NEEDS_SOURCE[k]));
+    fill(typeHint, connected && hidden.length ? ['Connect ', hidden.map((k) => TYPE_LABEL[k]).join(' or '), ' in ', h('a', { href: '#/settings/sources' }, 'Settings → Sources'), ' to add those monitors.'] : null);
+    return Object.entries(TYPE_LABEL).filter(([k]) => !hidden.includes(k)).map(([k, v]) => h('option', { value: k, selected: draft.type === k }, v));
+  };
+  const typeSelect = h('select', {
+    id: 'f-type',
+    onchange: (e) => {
+      draft.type = e.target.value;
+      draft.config = {};
+      renderType();
+      renderIcon();
+    },
+  }, typeOptions());
+  api('sources').then((r) => {
+    connected = new Set(Object.entries({ homeassistant: r.homeassistant.servers, zabbix: r.zabbix.servers }).filter(([, l]) => l.length).map(([k]) => k));
+    fill(typeSelect, typeOptions());
+  }).catch(() => {});
+
   const renderType = () => {
     fill(typeBox, 
       h('p', { class: 'help' }, TYPE_HELP[draft.type]),
+      draft.type === 'zabbix' ? zabbixFields(draft, autoName) : null,
+      draft.type === 'ha_entity' ? haFields(draft, autoName) : null,
       TYPE_FIELDS[draft.type].map((f) => field(f, draft.config[f.key], (v) => { draft.config[f.key] = v; })),
       draft.type === 'push' ? pushInfo() : null);
   };
@@ -538,15 +597,8 @@ export async function renderMonitorForm(root, { state, id, presetParent, navigat
       h('div', { class: 'grid-2' },
         h('div', { class: 'field' },
           h('label', { for: 'f-type' }, 'Monitor type'),
-          h('select', {
-            id: 'f-type',
-            onchange: (e) => {
-              draft.type = e.target.value;
-              draft.config = {};
-              renderType();
-              renderIcon();
-            },
-          }, Object.entries(TYPE_LABEL).map(([k, v]) => h('option', { value: k, selected: draft.type === k }, v)))),
+          typeSelect,
+          typeHint),
         h('div', { class: 'field' },
           h('label', { for: 'f-name' }, 'Friendly name'),
           h('input', { id: 'f-name', required: true, value: draft.name, placeholder: 'Host 2', oninput: (e) => { draft.name = e.target.value; } }))),
@@ -585,6 +637,7 @@ export async function renderMonitorForm(root, { state, id, presetParent, navigat
     draft.iconSize = icon.size();
     if (icon.data()) draft.iconData = icon.data();
     else delete draft.iconData;
+    delete draft.autoName;
     draft.tagsDownstream = tagsDownstream && addedTags().length > 0;
     for (const f of TYPE_FIELDS[draft.type]) if (f.def && draft.config[f.key] == null) draft.config[f.key] = f.def;
     try {

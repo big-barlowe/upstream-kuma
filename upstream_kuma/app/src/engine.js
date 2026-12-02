@@ -2,7 +2,9 @@ import { Graph } from './graph.js';
 import { DOWN, UP, PENDING, BLOCKED, PAUSED, STATUS_NAMES } from './status.js';
 import { log } from './config.js';
 import { matchRules, SEVERITIES } from '../public/js/rules.js';
-import { evaluate, inScope, probeOids } from './problems.js';
+import { evaluate, inScope, probeOids, READABLE } from './problems.js';
+import { zabbixHub } from './zabbix.js';
+import { haLookup } from './checkers/homeassistant.js';
 
 const BEAT_BUFFER = 60;
 // When a child fails we re-probe its parents, unless they were checked
@@ -12,6 +14,14 @@ const HOUR = 3600000;
 const PRUNE_BATCH = 5000;
 const UNREACHABLE_TYPES = new Set(['ping', 'tcp', 'dns']);
 
+// 'zabbix' or 'homeassistant' when `m` watches a source itself rather than
+// something in it.
+export function sourceServer(m) {
+  if (m.type === 'zabbix' && !m.config?.hostId && !m.config?.host) return 'zabbix';
+  if (m.type === 'ha_entity' && !m.config?.entityId) return 'homeassistant';
+  return null;
+}
+
 export function describeTarget(m) {
   const c = m.config || {};
   switch (m.type) {
@@ -19,9 +29,10 @@ export function describeTarget(m) {
     case 'tcp': return c.host ? `${c.host}:${c.port}` : '';
     case 'ping': return c.host || '';
     case 'dns': return c.hostname ? `${c.hostname} (${c.recordType || 'A'})` : '';
-    case 'ha_entity': return c.entityId || '';
+    case 'ha_entity': return c.entityId || haLookup(c.server)?.name || 'Home Assistant';
     case 'minecraft': return c.host ? `${c.host}${c.port ? `:${c.port}` : ''}` : '';
     case 'snmp': return c.host ? `${c.host}${c.port && Number(c.port) !== 161 ? `:${c.port}` : ''}` : '';
+    case 'zabbix': return c.host || (c.hostId ? `host ${c.hostId}` : zabbixHub().find(c.server)?.name ?? 'Zabbix API');
     case 'push': return 'push';
     default: return '';
   }
@@ -51,7 +62,9 @@ export function formatDuration(ms) {
 // CPU on small hosts: SNMP replies weren't read before their timeout, so
 // healthy devices went down, and alerts sent meanwhile timed out. The rest
 // wait their turn; a check's timeout starts when it runs.
-export const CONCURRENCY = { snmp: 4, other: 16 };
+// Zabbix checks mostly wait for a shared API call (src/zabbix.js batches
+// them), so many run at once.
+export const CONCURRENCY = { snmp: 4, zabbix: 200, other: 16 };
 
 export class Engine {
   constructor({ store, checkers, notify, now = Date.now, schedule = setTimeout, cancel = clearTimeout, concurrency = CONCURRENCY, jitter = Math.random }) {
@@ -290,7 +303,7 @@ export class Engine {
 
   // A slot to run a check in; resolves to its release function.
   #slot(m, rt, urgent) {
-    const pool = this.pools[m.type === 'snmp' ? 'snmp' : 'other'];
+    const pool = this.pools[m.type === 'snmp' ? 'snmp' : m.type === 'zabbix' && this.pools.zabbix ? 'zabbix' : 'other'];
     if (!pool) return Promise.resolve(() => {});
     const release = () => {
       const next = pool.urgent.shift() ?? pool.normal.shift();
@@ -536,10 +549,10 @@ export class Engine {
 
   // ---- value problems -----------------------------------------------------
 
-  // The value problems that watch `m`: by its tags, and only SNMP monitors
-  // can be read.
+  // The value problems that watch `m`: by its tags, and only SNMP and
+  // Zabbix monitors can be read.
   #watching(m) {
-    if (m.type !== 'snmp') return [];
+    if (!READABLE.has(m.type)) return [];
     const problems = this.store.listProblems().filter((p) => p.kind === 'value');
     if (!problems.length) return [];
     const tags = this.store.listTags();
@@ -566,7 +579,7 @@ export class Engine {
     }
     for (const p of watching) {
       // the probe itself failed: no news either way
-      if (!result.probe && p.config.readings.some((r) => r.source === 'oid')) continue;
+      if (m.type === 'snmp' && !result.probe && p.config.readings.some((r) => r.source === 'oid')) continue;
       const r = evaluate(p, result, m);
       const key = `${p.id}:${m.id}`;
       let x = this.pstate.get(key);
@@ -900,6 +913,9 @@ export class Engine {
         parentMode: m.parentMode,
         interval: m.interval,
         target: describeTarget(m),
+        // a source's monitor for itself (Zabbix without a host, Home Assistant
+        // without an entity): Flows draws it as that source's blob
+        ...(sourceServer(m) ? { sourceServer: sourceServer(m) } : {}),
         parents: this.graph.parentsOf(m.id),
         children: this.graph.childrenOf(m.id),
         status: this.displayStatus(m.id, memo),

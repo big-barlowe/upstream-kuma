@@ -126,6 +126,13 @@ test('changing the icon setting drops the old image; groups default to a folder'
   assert.deepEqual(t.icons.describe(t.store.getMonitor(group)), { kind: 'builtin', name: 'folder' });
   t.store.updateMonitor(group, { icon: 'none' });
   assert.equal(t.icons.describe(t.store.getMonitor(group)), null);
+
+  // a Zabbix server (no host) shows Zabbix's mark; its hosts have no default
+  const server = t.add({ name: 'Zabbix', type: 'zabbix', config: { server: 'z1' } });
+  const host = t.add({ name: 'Web', type: 'zabbix', config: { server: 'z1', hostId: '10084', host: 'web' } });
+  await t.sync();
+  assert.deepEqual(t.icons.describe(t.store.getMonitor(server)), { kind: 'builtin', name: 'zabbix' });
+  assert.equal(t.icons.describe(t.store.getMonitor(host)), null);
 });
 
 test('a failed refresh keeps the previous image', async () => {

@@ -10,7 +10,9 @@ const MAX_PAGE_BYTES = 512 * 1024;
 
 // The icon spec stored on a monitor:
 //   ''               automatic: the site's favicon for HTTP monitors, the server
-//                    icon for Minecraft, a folder for groups
+//                    icon for Minecraft, a folder for groups, Zabbix's mark for a
+//                    Zabbix server (a Zabbix monitor with no host), Home
+//                    Assistant's for Home Assistant itself (no entity)
 //   'none'           no icon
 //   'builtin:<name>' one of the UI's built-in glyphs (public/js/icons.js),
 //                    optionally in a colour: 'builtin:bolt:#facc15'
@@ -221,6 +223,8 @@ export class IconCache {
     }
     if (spec.kind === 'auto' && m.type === 'group') return { kind: 'builtin', name: 'folder' };
     if (spec.kind === 'auto' && m.type === 'minecraft') return { kind: 'builtin', name: 'gamepad' };
+    if (spec.kind === 'auto' && m.type === 'zabbix' && !m.config?.hostId && !m.config?.host) return { kind: 'builtin', name: 'zabbix' };
+    if (spec.kind === 'auto' && m.type === 'ha_entity' && !m.config?.entityId) return { kind: 'builtin', name: 'homeassistant' };
     return null;
   }
 

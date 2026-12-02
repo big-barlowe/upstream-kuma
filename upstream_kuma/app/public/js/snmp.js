@@ -99,7 +99,7 @@ const counted = (d, display) => d.interfaces.filter((i) => i.admin === 'up' && i
 const ifState = (i) => (i.admin !== 'up' ? 'paused' : i.oper === 'up' ? 'up' : i.oper === 'dormant' ? 'pending' : 'blocked');
 const IF_LABEL = { up: 'Up', blocked: 'Down (no link)', pending: 'Dormant', paused: 'Disabled' };
 
-function meter(fraction, title) {
+export function meter(fraction, title) {
   const pct = Math.max(0, Math.min(1, fraction ?? 0));
   const level = pct >= 0.9 ? ' high' : pct >= 0.75 ? ' warm' : '';
   return h('span', { class: `snmp-meter${level}`, title, 'aria-hidden': 'true' }, h('span', { style: { width: `${(pct * 100).toFixed(1)}%` } }));

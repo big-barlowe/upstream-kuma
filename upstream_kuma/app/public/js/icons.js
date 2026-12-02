@@ -1,5 +1,37 @@
 import { h, svg } from './util.js';
 
+// docs/brand/node.svg's blob, in its 205-unit box: Upstream Kuma's source
+// (Flows' hole), and recoloured with a sign on it, each other source's mark.
+export const BLOB = {
+  rim: 'M162.999 155.053C125.999 180.553 90.4989 172.285 70.9989 167.553C43.9989 161.002 3.49887 125.053 41.4988 72.0532C92.196 1.34393 144.999 49.9701 150.499 54.5532C156.499 59.5532 203.671 127.022 162.999 155.053Z',
+  water: 'M149.482 143.61C120.774 163.466 93.2302 157.027 78.1003 153.343C57.1512 148.241 25.7277 120.249 55.2115 78.9797C94.5469 23.9202 135.516 61.7842 139.784 65.3529C144.439 69.2463 181.04 121.782 149.482 143.61Z',
+  core: 'M128.847 128.367C112.684 139.398 97.1761 135.822 88.6576 133.775C76.8627 130.94 59.1705 115.389 75.7706 92.4617C97.9175 61.8731 120.984 82.9086 123.387 84.8912C126.008 87.0542 146.615 116.241 128.847 128.367Z',
+};
+export const ZABBIX_Z = 'M89.7955 124V120.062L107.693 94.392H89.6932V89.0909H115.534V93.0284L97.6534 118.699H115.636V124H89.7955Z';
+// Home Assistant's house-and-circuit sign, white on the core
+const HA_SIGN = 'M102.454 83C105.768 83 108.454 85.6863 108.454 89C108.454 91.3311 107.124 93.3496 105.182 94.3428V118.081L115.238 108.131C115.084 107.599 115 107.036 115 106.454C115 103.14 117.686 100.454 121 100.454C124.314 100.454 127 103.14 127 106.454C127 109.768 124.314 112.454 121 112.454C120.291 112.454 119.61 112.33 118.979 112.104L105.182 125.755V136.454H99.7275V135.912L87.6279 123.848C86.8341 124.235 85.9428 124.454 85 124.454C81.6863 124.454 79 121.768 79 118.454C79 115.14 81.6863 112.454 85 112.454C88.3137 112.454 91 115.14 91 118.454C91 118.785 90.9716 119.11 90.9199 119.427L99.7275 128.21V94.3428C97.7854 93.3496 96.4543 91.3311 96.4541 89C96.4541 85.6864 99.1406 83.0002 102.454 83Z';
+// each source's sign, white on its blob
+export const SIGNS = { zabbix: ZABBIX_Z, homeassistant: HA_SIGN };
+// rim, water, core colours and the sign on top
+const MARKS = {
+  local: { fills: ['#153443', '#03c1f5', '#72e1f8'] },
+  zabbix: { fills: ['#8c3237', '#d8000c', '#f5646d'], sign: ZABBIX_Z },
+  homeassistant: { fills: ['#949494', '#f3f3f3', '#18bcf2'], sign: HA_SIGN },
+};
+const markPaths = (kind) => {
+  const { fills: [rim, water, core], sign } = MARKS[kind];
+  return `<path fill="${rim}" d="${BLOB.rim}"/><path fill="${water}" d="${BLOB.water}"/><path fill="${core}" d="${BLOB.core}"/>${sign ? `<path fill="#fff" d="${sign}"/>` : ''}`;
+};
+// the blob fills a 24-unit glyph box (its outline spans 26–179 × 34–173)
+const markGlyph = (kind) => `<g transform="translate(-3.61 -3.72) scale(0.152)" stroke="none">${markPaths(kind)}</g>`;
+
+// A source's mark on its own (Settings → Sources), still.
+export function blobMark(kind, size = 32) {
+  const el = svg('svg', { class: 'blob-mark', viewBox: '22.7 23.4 160 160', width: size, height: size, 'aria-hidden': 'true' });
+  el.innerHTML = markPaths(kind); // our own constant markup
+  return el;
+}
+
 // Built-in glyphs: 24x24, stroked with currentColor. Keys are stored on the
 // monitor as `builtin:<key>` (or `builtin:<key>:#rrggbb` for a colour), so
 // never rename one.
@@ -30,6 +62,11 @@ export const GLYPHS = {
   mail: '<rect x="3" y="5.5" width="18" height="13" rx="2"/><path d="M3.5 7l8.5 6 8.5-6"/>',
   drop: '<path d="M12 3.5c3.5 4.3 6 7.6 6 10.8a6 6 0 0 1-12 0c0-3.2 2.5-6.5 6-10.8z"/>',
   folder: '<path d="M3.5 6.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  // Marks of sources, in their own colours (they ignore a picked colour):
+  // Zabbix's for a Zabbix server (its automatic icon; Flows draws that one
+  // big and warbling, sourceBlob() in flow.js), and Home Assistant's.
+  zabbix: markGlyph('zabbix'),
+  homeassistant: markGlyph('homeassistant'),
 };
 
 function glyph(name, attrs) {

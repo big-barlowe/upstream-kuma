@@ -114,7 +114,12 @@ export const PRESETS = [
   },
 ];
 
-const SOURCE_LABEL = { oid: 'SNMP value (OID)', cpu: 'CPU load %', memory: 'Memory use %', disk: 'Fullest disk %' };
+const SOURCE_LABEL = { oid: 'SNMP value (OID)', item: 'Zabbix item (key)', cpu: 'CPU load %', memory: 'Memory use %', disk: 'Fullest disk %' };
+// Raw values, no % (the others are percentages).
+const RAW = new Set(['oid', 'item']);
+// The monitor types with values to read, and where to pick one.
+const READABLE = new Set(['snmp', 'zabbix']);
+const pickHref = (m, defId) => `#/monitor/${m.id}/${m.type === 'zabbix' ? 'items' : 'snmp'}?pick=${defId}`;
 const OP_LABEL = { in: 'is one of', 'not-in': 'is none of', '>=': 'is at least', '>': 'is above', '<=': 'is at most', '<': 'is below' };
 
 // What the MIB library knows about an OID (name, enums), cached.
@@ -132,12 +137,12 @@ function readingWhen(r) {
     const vals = r.values.map((v) => (valueName(r, v) ? `${valueName(r, v)} (${v})` : String(v)));
     return r.op === 'in' && vals.length === 1 ? `is ${vals[0]}` : `${OP_LABEL[r.op]} ${vals.join(r.op === 'in' ? ', ' : ', ')}`;
   }
-  return `${OP_LABEL[r.op]} ${r.value}${r.source === 'oid' ? '' : '%'}`;
+  return `${OP_LABEL[r.op]} ${r.value}${RAW.has(r.source) ? '' : '%'}`;
 }
 
 // "UPS-MIB (standard): 1.3.6.1.2.1.33.1.4.1.0 is battery (5)"
 function readingText(r) {
-  const what = r.source === 'oid' ? r.oid : SOURCE_LABEL[r.source];
+  const what = r.source === 'oid' ? r.oid : r.source === 'item' ? r.key : SOURCE_LABEL[r.source];
   return `${r.label ? `${r.label}: ` : ''}${what} ${readingWhen(r)}`;
 }
 
@@ -151,7 +156,7 @@ export function readingTest(r, repaint) {
       return fill(enumsBox, h('input', {
         type: 'number', class: 'reading-num', value: r.value ?? '', 'aria-label': 'Value', step: 'any',
         oninput: (e) => { r.value = e.target.value === '' ? '' : Number(e.target.value); },
-      }), r.source === 'oid' ? null : h('span', { class: 'muted small' }, '%'));
+      }), RAW.has(r.source) ? (r.units ? h('span', { class: 'muted small' }, r.units) : null) : h('span', { class: 'muted small' }, '%'));
     }
     const names = { ...(enums ?? {}), ...(r.names ?? {}) };
     const all = Object.keys(names).sort((a, b) => Number(a) - Number(b));
@@ -292,15 +297,15 @@ export function renderProblemsSection(box, { state, problems, onChanged, draft =
   const tags = () => state.tags;
   const name = (id) => state.byId.get(id)?.name ?? `#${id}`;
   const snmpCount = (test) => {
-    const list = state.monitors.filter((m) => m.type === 'snmp' && m.active && test(m.tags));
-    const others = state.monitors.filter((m) => m.type !== 'snmp' && m.type !== 'group' && test(m.tags)).length;
-    return `${list.length} SNMP monitor${list.length === 1 ? '' : 's'} match${others ? `, and ${others} that can't be read (not SNMP)` : ''}.`;
+    const list = state.monitors.filter((m) => READABLE.has(m.type) && m.active && test(m.tags));
+    const others = state.monitors.filter((m) => !READABLE.has(m.type) && m.type !== 'group' && test(m.tags)).length;
+    return `${list.length} SNMP or Zabbix monitor${list.length === 1 ? '' : 's'} match${others ? `, and ${others} that can't be read (neither)` : ''}.`;
   };
 
   function scopeView(p) {
     const c = p.config;
     if (c.tagExpr) return h('code', { class: 'rule-expr' }, c.tagExpr);
-    if (!c.tagIds.length) return h('span', null, 'every SNMP monitor');
+    if (!c.tagIds.length) return h('span', null, 'every SNMP and Zabbix monitor');
     const live = tags().filter((t) => c.tagIds.includes(t.id));
     if (!live.length) return h('span', { class: 'notif-unused' }, 'deleted tags');
     return [live.length > 1 ? h('span', { class: 'filter-match', title: TAG_MATCH[c.tagMatch].title }, matchIcon(c.tagMatch)) : null, live.map((t) => tagPill(t))];
@@ -313,7 +318,7 @@ export function renderProblemsSection(box, { state, problems, onChanged, draft =
     const unknown = by('unknown');
     const total = cov.monitors.length + cov.waiting.length;
     const link = (id, extra) => h('a', { href: `#/monitor/${id}`, class: 'problem-mon' }, name(id), extra ? h('span', { class: 'muted' }, ` · ${extra}`) : null);
-    if (!total && !cov.notSnmp.length) return h('p', { class: 'small notif-unused' }, 'Watches no monitors yet: no SNMP monitor matches.');
+    if (!total && !cov.notSnmp.length) return h('p', { class: 'small notif-unused' }, 'Watches no monitors yet: no SNMP or Zabbix monitor matches.');
     return h('div', { class: 'problem-cov' },
       h('p', { class: 'small' },
         `Watching ${total} monitor${total === 1 ? '' : 's'}: `,
@@ -326,8 +331,8 @@ export function renderProblemsSection(box, { state, problems, onChanged, draft =
         ? h('details', { class: 'problem-gaps' },
           h('summary', null, `${unknown.length + cov.notSnmp.length} tagged monitor${unknown.length + cov.notSnmp.length === 1 ? '' : 's'} can't be checked`),
           unknown.length ? h('p', { class: 'small muted' }, 'These answer none of the readings. Pick the value that tells from the device\'s data, and it becomes another reading:') : null,
-          unknown.length ? h('div', { class: 'problem-mons' }, unknown.map((x) => h('span', null, link(x.monitorId), ' ', h('a', { class: 'small pick-link', href: `#/monitor/${x.monitorId}/snmp?pick=${p.id}` }, 'Pick a value')))) : null,
-          cov.notSnmp.length ? h('p', { class: 'small muted' }, 'Not SNMP monitors, so there is no value to read:') : null,
+          unknown.length ? h('div', { class: 'problem-mons' }, unknown.map((x) => h('span', null, link(x.monitorId), ' ', h('a', { class: 'small pick-link', href: pickHref(state.byId.get(x.monitorId) ?? { id: x.monitorId, type: 'snmp' }, p.id) }, 'Pick a value')))) : null,
+          cov.notSnmp.length ? h('p', { class: 'small muted' }, 'Neither SNMP nor Zabbix monitors, so there is no value to read:') : null,
           cov.notSnmp.length ? h('div', { class: 'problem-mons' }, cov.notSnmp.map((id) => link(id))) : null)
         : null);
   }
@@ -451,7 +456,9 @@ export function renderProblemsSection(box, { state, problems, onChanged, draft =
           'aria-label': 'Read',
           onchange: (e) => {
             const source = e.target.value;
-            set(source === 'oid' ? { source, op: 'in', values: [], value: undefined } : { source, op: '>=', value: 90, oid: undefined, values: undefined, names: undefined });
+            set(source === 'oid' ? { source, op: 'in', values: [], value: undefined, key: undefined }
+              : source === 'item' ? { source, op: '>=', value: '', key: r.key ?? '', oid: undefined, values: undefined, names: undefined }
+                : { source, op: '>=', value: 90, oid: undefined, key: undefined, values: undefined, names: undefined });
           },
         }, Object.entries(SOURCE_LABEL).map(([k, label]) => h('option', { value: k, selected: r.source === k }, label))),
         r.source === 'oid'
@@ -467,7 +474,15 @@ export function renderProblemsSection(box, { state, problems, onChanged, draft =
               timer = setTimeout(look, 350);
             },
           })
-          : h('span', { class: 'reading-oid muted small' }, 'from what the SNMP check collects'),
+          : r.source === 'item' ? h('input', {
+            class: 'reading-oid',
+            value: r.key ?? '',
+            placeholder: 'system.cpu.load[all,avg1]',
+            spellcheck: false,
+            'aria-label': 'Zabbix item key',
+            oninput: (e) => { r.key = e.target.value.trim(); },
+          })
+            : h('span', { class: 'reading-oid muted small' }, 'from what the SNMP or Zabbix check collects'),
         h('input', { class: 'reading-label', value: r.label ?? '', placeholder: 'Label (e.g. APC)', 'aria-label': 'Label', oninput: (e) => { r.label = e.target.value; } }),
         h('span', { class: 'reading-tools' },
           i > 0 ? h('button', { type: 'button', class: 'icon-btn', title: 'Try this one earlier', 'aria-label': 'Move up', onclick: () => { list.splice(i - 1, 0, list.splice(i, 1)[0]); repaint(); } }, '↑') : null,
@@ -490,7 +505,7 @@ export function renderProblemsSection(box, { state, problems, onChanged, draft =
       value: { tagIds: c.tagIds, tagMatch: c.tagMatch, tagExpr: c.tagExpr },
       tags,
       count: snmpCount,
-      none: 'No tags picked: every SNMP monitor.',
+      none: 'No tags picked: every SNMP and Zabbix monitor.',
       id: 'problem-expr',
       onChange: (v) => {
         Object.assign(c, v);
@@ -683,13 +698,14 @@ export function unresolvedTable(box) {
 
 // ---- the monitor page: what problems watch on it ---------------------------------
 
-const STATE_LABEL = { open: 'Open', ok: 'OK', unknown: "Can't be read", waiting: 'Not checked yet', notSnmp: 'Not SNMP' };
+const STATE_LABEL = { open: 'Open', ok: 'OK', unknown: "Can't be read", waiting: 'Not checked yet', notSnmp: 'Nothing to read' };
 
 // "Monitored data": one row per value problem watching the monitor
 // (GET api/monitors/:id/problems), with the reading it answered.
 export function monitoredData(list, m) {
   if (!list?.length) return null;
   const oidCell = (r) => {
+    if (r.source === 'item') return h('code', { class: 'mon-data-oid' }, r.key);
     if (r.source !== 'oid') return h('span', null, SOURCE_LABEL[r.source]);
     const name = h('span', { class: 'mon-data-name' });
     lookupOid(r.oid).then((info) => info && fill(name, info.name));
@@ -700,10 +716,10 @@ export function monitoredData(list, m) {
     const r = x.reading != null ? readings[x.reading] : readings.length === 1 ? readings[0] : null;
     const state = h('span', { class: `mon-state st-${x.state}${x.state === 'open' ? ` sev-${x.problem.severity}` : ''}` }, STATE_LABEL[x.state] ?? x.state);
     let data;
-    if (x.state === 'notSnmp') data = h('span', { class: 'muted' }, 'Only SNMP monitors have values to read');
+    if (x.state === 'notSnmp') data = h('span', { class: 'muted' }, 'Only SNMP and Zabbix monitors have values to read');
     else if (x.state === 'unknown') {
       data = h('span', null, h('span', { class: 'problem-unknown' }, `Answers none of the ${readings.length} reading${readings.length === 1 ? '' : 's'}`), ' · ',
-        h('a', { class: 'pick-link', href: `#/monitor/${m.id}/snmp?pick=${x.problem.id}` }, 'Pick a value'));
+        h('a', { class: 'pick-link', href: pickHref(m, x.problem.id) }, 'Pick a value'));
     } else if (r) data = h('span', { class: 'mon-data-what' }, r.label ? h('span', { class: 'mon-data-label' }, r.label) : null, oidCell(r));
     else data = h('span', { class: 'muted' }, `${readings.length} readings; the first one it answers`);
     return h('tr', { class: x.state === 'open' ? `sev-row sev-${x.problem.severity}` : '' },
@@ -740,27 +756,41 @@ export function takeDraftDefinition() {
   }
 }
 
-// "Use in a problem definition" on a row of a monitor's All data: pick the
-// test, which devices it's for, and the definition it goes into (or a new
-// one). entry: { oid, name, value, text }; pickId: the definition the page
-// was opened for ("Pick a value"); vendor: a label to start with.
-export async function pickValueDialog({ monitor, entry, sysObjectId, pickId = null, vendor = '', navigate }) {
-  const [all, info] = await Promise.all([api('problems'), lookupOid(entry.oid)]);
+// "Use in a problem definition" on a row of a monitor's All data (SNMP) or
+// Items (Zabbix): pick the test, which devices it's for, and the definition
+// it goes into (or a new one). entry: { oid, name, value, text } or, for a
+// Zabbix item, { key, name, value, text, names (its value map), numeric,
+// units }; pickId: the definition the page was opened for ("Pick a value");
+// vendor: a label to start with.
+export async function pickValueDialog({ monitor, entry, sysObjectId = null, pickId = null, vendor = '', navigate }) {
+  const isItem = entry.key != null;
+  const [all, info] = await Promise.all([api('problems'), isItem ? null : lookupOid(entry.oid)]);
   const defs = all.filter((p) => p.kind === 'value');
   const watchState = (d) => {
     const x = d.coverage?.monitors.find((y) => y.monitorId === monitor.id);
     if (x) return x.state;
     return d.coverage?.waiting.includes(monitor.id) ? 'waiting' : 'outside';
   };
-  const r = {
-    source: 'oid',
-    oid: entry.oid,
-    label: vendor,
-    op: 'in',
-    // empty: its value now is usually the healthy one
-    values: [],
-    current: entry.value,
-  };
+  const r = isItem
+    ? {
+      source: 'item',
+      key: entry.key,
+      label: vendor,
+      // a number is compared; text or a value map is picked from
+      ...(entry.numeric && !entry.names ? { op: '>=', value: '' } : { op: 'in', values: [] }),
+      names: entry.names ?? undefined,
+      units: entry.units || undefined,
+      current: entry.value,
+    }
+    : {
+      source: 'oid',
+      oid: entry.oid,
+      label: vendor,
+      op: 'in',
+      // empty: its value now is usually the healthy one
+      values: [],
+      current: entry.value,
+    };
   let target = defs.some((d) => d.id === pickId) ? pickId
     : defs.find((d) => watchState(d) === 'unknown')?.id ?? 'new';
   let applies = 'any';
@@ -800,7 +830,7 @@ export async function pickValueDialog({ monitor, entry, sysObjectId, pickId = nu
   paintTarget();
 
   const reading = () => {
-    const out = { source: 'oid', oid: r.oid, op: r.op };
+    const out = isItem ? { source: 'item', key: r.key, op: r.op } : { source: 'oid', oid: r.oid, op: r.op };
     if (r.label?.trim()) out.label = r.label.trim();
     if (r.op === 'in' || r.op === 'not-in') {
       if (!r.values.length) throw new Error('Pick the values that mean there is a problem');
@@ -848,7 +878,7 @@ export async function pickValueDialog({ monitor, entry, sysObjectId, pickId = nu
   const body = h('div', { class: 'pick-body' },
     h('div', { class: 'pick-value' },
       h('div', null, h('strong', null, name ?? 'Unnamed value'), info?.module ? h('span', { class: 'muted small' }, ` · ${info.module}`) : null),
-      h('div', { class: 'mono small muted' }, entry.oid),
+      h('div', { class: 'mono small muted' }, isItem ? entry.key : entry.oid),
       h('div', { class: 'small' }, 'Now: ', h('span', { class: 'mono' }, entry.text ?? String(entry.value ?? '—')),
         info?.enums ? h('span', { class: 'muted' }, ' (underlined below)') : null)),
     testBox,

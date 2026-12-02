@@ -28,9 +28,10 @@ services:
       # Only behind a proxy that signs people in itself: no accounts, everyone
       # is an admin.
       # AUTH: "off"
-      # Optional: connect to Home Assistant for "HA entity" monitors and the
-      # Home Assistant notification channel. HA_TOKEN is a long-lived access
-      # token (your HA profile -> Security).
+      # Optional: connect to Home Assistant for "Home Assistant" monitors and the
+      # Home Assistant notification channel (or connect it, or several, in
+      # Settings -> Sources). HA_TOKEN is a long-lived access token (your HA
+      # profile -> Security).
       # HA_URL: http://homeassistant.local:8123
       # HA_TOKEN: eyJhbGciOi...
     healthcheck:

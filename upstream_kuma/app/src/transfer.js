@@ -6,6 +6,8 @@ import { MONITOR_TYPES } from './checkers/index.js';
 import { decodeDataUrl } from './icons.js';
 import { parseCsv, toCsv } from './csv.js';
 import { normalizeMonitor, normalizeTag, TAG_COLORS } from './validate.js';
+import { DOWN_SEVERITIES } from './zabbix.js';
+import { haServers } from './checkers/homeassistant.js';
 
 const SEP = '|';
 const splitList = (cell) => cell.split(SEP).map((s) => s.trim()).filter(Boolean);
@@ -44,13 +46,19 @@ export const CSV_COLUMNS = [
   { name: 'record_type', config: 'recordType', types: ['dns'], values: ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'NS', 'SRV'], def: 'A' },
   { name: 'server', config: 'server', types: ['dns'], help: 'Resolver to ask, e.g. 1.1.1.1. Blank = the system resolver.' },
   { name: 'expected', config: 'expected', types: ['dns'], help: 'Down unless an answer contains this. SRV answers read as target:port.' },
-  { name: 'entity_id', config: 'entityId', types: ['ha_entity'], required: ['ha_entity'], help: 'e.g. binary_sensor.nas_online.' },
+  { name: 'ha_server', config: 'server', types: ['ha_entity'], help: 'The Home Assistant, by its name in Settings → Sources. Blank = the first one.' },
+  { name: 'entity_id', config: 'entityId', types: ['ha_entity'], help: 'e.g. binary_sensor.nas_online. Blank = Home Assistant itself: up while its API answers.' },
   { name: 'expected_state', config: 'expectedState', types: ['ha_entity'], help: 'Comma separated. Blank = up unless unavailable or unknown.' },
   { name: 'snmp_version', config: 'version', types: ['snmp'], values: ['2c', '1'], def: '2c' },
   { name: 'community', config: 'community', types: ['snmp'], help: 'SNMP read community. Blank = public. Exported as plain text.' },
   { name: 'snmp_oids', config: 'oids', types: ['snmp'], help: 'Extra values to read, as Label = OID, separated by ; or new lines.' },
   { name: 'snmp_hide', config: 'hide', types: ['snmp'], kind: 'list', help: 'Items left off the monitor’s page, separated by |, e.g. if:Gi1/0/48 | section:resources.' },
   { name: 'snmp_card', config: 'card', types: ['snmp'], kind: 'list', help: 'Up to 2 values the card in Flows shows, separated by |, e.g. cpu | if:eth0. Blank = name and links up.' },
+  { name: 'zabbix_server', config: 'server', types: ['zabbix'], help: 'The Zabbix server, by its name in Settings → Sources. Blank = the only one there is.' },
+  { name: 'zabbix_host', config: 'host', types: ['zabbix'], help: 'The host’s name in Zabbix (its technical name, not the visible one). Blank, with no zabbix_host_id = the Zabbix server itself (up while its API answers).' },
+  { name: 'zabbix_host_id', config: 'hostId', types: ['zabbix'], help: 'The host’s id in Zabbix. Optional: it is tried first, then zabbix_host (so an export still finds its hosts in a rebuilt Zabbix).' },
+  { name: 'zabbix_availability', config: 'availability', types: ['zabbix'], kind: 'bool', def: 'true', help: 'true = down when Zabbix can’t reach the host.' },
+  { name: 'zabbix_severity', config: 'severity', types: ['zabbix'], values: DOWN_SEVERITIES, def: 'none', help: 'Down while the host has an open problem at least this bad; none (the default) = never, only when Zabbix can’t reach it.' },
   { name: 'push_token', types: ['push'], help: 'The secret in the push URL. Keep it to keep the URL the same on another install; blank = generate a new one.' },
 ];
 const COLUMN = new Map(CSV_COLUMNS.map((c) => [c.name, c]));
@@ -78,6 +86,9 @@ export function exportCsv(store) {
   const byId = new Map(monitors.map((m) => [m.id, m]));
   const graph = new Graph(monitors.map((m) => m.id), store.listEdges());
   const tagById = new Map(store.listTags().map((t) => [t.id, t]));
+  // Zabbix servers by name: their ids mean nothing to another install.
+  const zservers = store.getSetting('zabbix', { servers: [] }).servers ?? [];
+  const zabbixName = (ref) => zservers.find((x) => x.id === ref)?.name ?? ref ?? '';
   const tagMap = store.monitorTagMap();
 
   // A monitor's handle is its name, unless another monitor has the same name
@@ -110,6 +121,8 @@ export function exportCsv(store) {
       }
       case 'tags': return joinList((tagMap.get(m.id) ?? []).map((t) => tagById.get(t)).map((t) => `${t.name} ${t.color}`));
       case 'push_token': return m.type === 'push' ? m.pushToken ?? '' : '';
+      case 'zabbix_server': return m.type === 'zabbix' ? zabbixName(m.config.server) : '';
+      case 'ha_server': return m.type === 'ha_entity' ? haServers().find((x) => x.id === m.config.server)?.name ?? m.config.server ?? '' : '';
       default:
     }
     if (c.field) return c.kind === 'bool' ? String(Boolean(m[c.field])) : m[c.field];
@@ -252,8 +265,20 @@ export function importCsv(store, text, { mode = 'add', dryRun = false } = {}) {
         }
         for (const c of CSV_COLUMNS) {
           if (!c.config || !c.types.includes(type)) continue;
-          if (config[c.config] == null && c.def != null) config[c.config] = c.def;
+          if (config[c.config] == null && c.def != null) config[c.config] = c.kind === 'bool' ? c.def === 'true' : c.def;
           if (c.required?.includes(type) && !String(config[c.config] ?? '').trim()) throw new Error(`${c.name} is required for ${type} monitors`);
+        }
+        // a Zabbix server named in the file is stored by its id
+        if (type === 'zabbix' && config.server) {
+          const zs = (store.getSetting('zabbix', { servers: [] }).servers ?? []).find((x) => x.id === config.server || x.name.toLowerCase() === String(config.server).toLowerCase());
+          if (zs) config.server = zs.id;
+          else warn(row.line, `There is no Zabbix server called "${config.server}" yet; add it in Settings → Sources`);
+        }
+        // and so is a Home Assistant
+        if (type === 'ha_entity' && config.server) {
+          const hs = haServers().find((x) => x.id === config.server || x.name.toLowerCase() === String(config.server).toLowerCase());
+          if (hs) config.server = hs.id;
+          else warn(row.line, `There is no Home Assistant called "${config.server}" yet; add it in Settings → Sources`);
         }
         body.config = config;
 

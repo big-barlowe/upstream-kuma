@@ -89,9 +89,10 @@ export const TYPE_LABEL = {
   tcp: 'TCP port',
   ping: 'Ping',
   dns: 'DNS',
-  ha_entity: 'HA entity',
+  ha_entity: 'Home Assistant',
   minecraft: 'Minecraft',
   snmp: 'SNMP',
+  zabbix: 'Zabbix',
   push: 'Push',
 };
 

@@ -7,6 +7,8 @@ import { renderNotifications } from './notifications.js';
 import { tagPill, colorPicker, newTagDialog, matchIcon, matchToggle, tagExprEditor, TAG_MATCH, tagIconView } from './tags.js';
 import { parseTagExpr, exprName } from './filter.js';
 import { snmpSnapshot, snmpSummary, snmpSections, renderSnmpBrowser, mibLibraryCard } from './snmp.js';
+import { zabbixSnapshot, zabbixSummary, zabbixSections, renderZabbixItems } from './zabbix.js';
+import { renderSources } from './sources.js';
 import { monitorSeverity, unresolvedTable, sevBadge, SEVERITIES, monitoredData } from './problems.js';
 import { renderUsers, renderAccount } from './users.js';
 import { renderActions, refreshActions } from './actions.js';
@@ -241,6 +243,7 @@ function onState() {
   if (r?.name === 'actions') refreshActions();
   // opened by a link before the monitors had loaded
   if (r?.name === 'snmp' && !$('#main .snmp-browser') && state.byId.has(r.id)) renderSnmpBrowser($('#main'), state.byId.get(r.id), { pick: r.pick, navigate: go });
+  if (r?.name === 'items' && state.byId.has(r.id)) renderZabbixItems($('#main'), state.byId.get(r.id), { pick: r.pick, navigate: go });
 }
 
 // ---- header summary -------------------------------------------------------
@@ -334,10 +337,10 @@ function listKey(vis) {
 
 // Where a row leads: on a monitor's page (or its All data), that monitor's
 // page; anywhere else Flows, tracing it with its details open.
-const rowHref = (id) => (['monitor', 'snmp'].includes(ui.route?.name) ? `#/monitor/${id}` : `#/?focus=${id}&info=${id}`);
+const rowHref = (id) => (['monitor', 'snmp', 'items'].includes(ui.route?.name) ? `#/monitor/${id}` : `#/?focus=${id}&info=${id}`);
 
 function rowState(m) {
-  const active = ['monitor', 'snmp'].includes(ui.route?.name) ? ui.route.id === m.id : ui.route?.name === 'dashboard' && ui.info === m.id;
+  const active = ['monitor', 'snmp', 'items'].includes(ui.route?.name) ? ui.route.id === m.id : ui.route?.name === 'dashboard' && ui.info === m.id;
   return `${m.status}|${m.beats.at(-1)?.[0]}|${m.uptime24}|${active}|${ui.selected.has(m.id)}|${treeView && !treeView.match.has(m.id)}|${m.issues?.map((i) => i.value).join()}`;
 }
 
@@ -677,7 +680,7 @@ function branchOf(m, rows) {
 }
 
 function row(m, parentId, path, depth, hasKids) {
-  const active = ['monitor', 'snmp'].includes(ui.route?.name) ? ui.route.id === m.id : ui.route?.name === 'dashboard' && ui.info === m.id;
+  const active = ['monitor', 'snmp', 'items'].includes(ui.route?.name) ? ui.route.id === m.id : ui.route?.name === 'dashboard' && ui.info === m.id;
   const open = !ui.collapsed.has(path);
   // Under a parent in the tree: the others it hangs from. In a flat list
   // (search, the valve closed): all of them, but only if there are several.
@@ -1752,6 +1755,7 @@ function renderInfo() {
       h('a', { class: 'btn small primary', href: `#/monitor/${m.id}` }, 'Full details →')),
     m.description ? h('p', { class: 'muted small' }, m.description) : null,
     m.type === 'snmp' ? snmpSummary(m, snmpSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
+    m.type === 'zabbix' ? zabbixSummary(m, zabbixSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
     tagLine(m, { cls: 'info-tags' }),
     m.type === 'group' ? null : [
       h('dl', { class: 'info-stats' },
@@ -1889,6 +1893,10 @@ async function renderDetail(id, isUpdate = false) {
       },
       rerender: () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true),
       browseHref: `#/monitor/${id}/snmp`,
+    }) : null,
+
+    m.type === 'zabbix' ? zabbixSections(m, zabbixSnapshot(m.id, m.lastCheck, () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true)), {
+      itemsHref: `#/monitor/${id}/items`,
     }) : null,
 
     m.type === 'group' ? null : h('section', { class: 'card' },
@@ -2226,6 +2234,7 @@ function tagIconDialog(t, onSaved) {
 // `admin`: only admins see the section (viewers have just Account).
 const SETTINGS = [
   { id: 'general', admin: true, label: 'General', note: 'History, address, version', icon: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', render: (box) => renderGeneral(box) },
+  { id: 'sources', admin: true, label: 'Sources', note: 'Local, Home Assistant, Zabbix', icon: 'M19.1 18.1C14.7 21.1 10.6 20.1 8.3 19.6C5.1 18.8.4 14.6 4.9 8.4C10.8.2 17 5.9 17.6 6.4C18.3 7 23.8 14.9 19.1 18.1zM12 15.4a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2z', render: (box) => renderSources(box, { state, navigate: go }) },
   { id: 'notifications', admin: true, label: 'Notifications', note: 'Rules, channels, problem definitions', icon: 'M21 3 3 10.5l7 3 3 7.5zM10 13.5 21 3', render: (box) => renderNotifications(box, { state }) },
   { id: 'tags', admin: true, label: 'Tags', note: 'Names, colours, icons', icon: 'M3.5 12.5V4h8.5l8.5 8.5-8 8zM8 7v3M6.5 8.5h3', render: (box) => renderTags(box) },
   { id: 'users', admin: true, label: 'Users', note: 'Accounts, what they see, SSO', icon: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.5-3.5 3-5.5 6.5-5.5s6 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.8c2 .7 3.2 2.5 3.5 5.2', render: (box) => renderUsers(box, { state }) },
@@ -2419,6 +2428,7 @@ function parseRoute() {
   const parts = path.split('/').filter(Boolean);
   if (parts[0] === 'monitor' && parts[2] === 'edit') return { name: 'edit', id: Number(parts[1]) };
   if (parts[0] === 'monitor' && parts[2] === 'snmp') return { name: 'snmp', id: Number(parts[1]), pick: params.get('pick') ? Number(params.get('pick')) : null };
+  if (parts[0] === 'monitor' && parts[2] === 'items') return { name: 'items', id: Number(parts[1]), pick: params.get('pick') ? Number(params.get('pick')) : null };
   if (parts[0] === 'monitor') return { name: 'monitor', id: Number(parts[1]) };
   if (parts[0] === 'add') return { name: 'add', parent: params.get('parent') ? Number(params.get('parent')) : null };
   if (parts[0] === 'alerts') return { name: 'alerts' };
@@ -2429,7 +2439,7 @@ function parseRoute() {
 }
 
 // Pages that moved into Settings (bookmarks, old links).
-const MOVED = { '#/tags': '#/settings/tags', '#/notifications': '#/settings/notifications' };
+const MOVED = { '#/tags': '#/settings/tags', '#/notifications': '#/settings/notifications', '#/settings/zabbix': '#/settings/sources' };
 
 async function route() {
   const moved = MOVED[location.hash.split('?')[0]];
@@ -2440,7 +2450,7 @@ async function route() {
   if (ui.exprOpen === 'falls') ui.exprOpen = false;
   ui.route = parseRoute();
   const r = ui.route;
-  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.route === (['monitor', 'edit', 'add', 'snmp'].includes(r.name) ? 'dashboard' : r.name)));
+  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.route === (['monitor', 'edit', 'add', 'snmp', 'items'].includes(r.name) ? 'dashboard' : r.name)));
   document.body.classList.toggle('show-tree', r.name === 'dashboard' || r.name === 'settings');
   document.body.classList.toggle('on-settings', r.name === 'settings');
   document.body.classList.toggle('on-falls', r.name === 'dashboard');
@@ -2459,6 +2469,7 @@ async function route() {
     if (r.name === 'dashboard') await renderDashboard();
     else if (r.name === 'monitor') await renderDetail(r.id);
     else if (r.name === 'snmp') await renderSnmpBrowser($('#main'), state.byId.get(r.id), { pick: r.pick, navigate: go });
+    else if (r.name === 'items') renderZabbixItems($('#main'), state.byId.get(r.id), { pick: r.pick, navigate: go, force: true });
     else if ((r.name === 'edit' || r.name === 'add') && !session.admin) fill($('#main'), h('div', { class: 'card' }, h('p', null, 'Only an admin can add or change monitors.'), h('a', { href: '#/' }, 'Back to Flows')));
     else if (r.name === 'edit') await renderMonitorForm($('#main'), { state, id: r.id, navigate: go });
     else if (r.name === 'add') await renderMonitorForm($('#main'), { state, presetParent: r.parent, navigate: go });

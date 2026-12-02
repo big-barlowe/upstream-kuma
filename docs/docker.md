@@ -120,7 +120,7 @@ Everything about monitors, notifications, tags and retention is set in the web U
 | `PORT` | `8099` | Port inside the container. To use a different port on the host, change the left side of `ports` instead (e.g. `"8080:8099"`). |
 | `DATA_DIR` | `/data` | Where the database lives inside the container. Change the volume, not this. |
 | `AUTH` | | `off` turns accounts off: no sign-in, everyone is an admin. Only for a proxy that signs people in itself (see [Security](#security)). |
-| `HA_URL` | | Optional. See [Connecting to Home Assistant](#connecting-to-home-assistant-optional). |
+| `HA_URL` | | Optional; **Settings → Sources** connects Home Assistant too. See [Connecting to Home Assistant](#connecting-to-home-assistant-optional). |
 | `HA_TOKEN` | | Optional. |
 
 ## Your data and backups
@@ -212,10 +212,12 @@ The checks run **from inside the container**, so they see the network the way th
 
 ## Connecting to Home Assistant (optional)
 
-Upstream Kuma can talk to a Home Assistant instance even when it runs on its own. This enables **HA entity** monitors (for example, alert when `binary_sensor.nas_online` goes off) and the **Home Assistant** notification channel (send alerts through any `notify.*` service, such as the mobile app).
+Upstream Kuma can talk to a Home Assistant instance even when it runs on its own. This enables **Home Assistant** monitors (for example, alert when `binary_sensor.nas_online` goes off) and the **Home Assistant** notification channel (send alerts through any `notify.*` service, such as the mobile app).
 
 1. In Home Assistant, open your profile → **Security** → **Long-lived access tokens** → **Create token**.
-2. Set the two variables and restart the container:
+2. In Upstream Kuma, open **Settings → Sources → + Add source → Home Assistant**, and give it a name, its address and the token. It's tried before it's saved. Add as many as you like.
+
+Or set two variables and restart the container; they make a built-in one that's always listed first:
 
    ```yaml
        environment:
@@ -223,7 +225,7 @@ Upstream Kuma can talk to a Home Assistant instance even when it runs on its own
          HA_TOKEN: <the token>
    ```
 
-Use the address Home Assistant is reachable at *from the container* (see [Networking notes](#networking-notes)). Without these variables, everything else still works. HA entity monitors show "Home Assistant API not available".
+Use the address Home Assistant is reachable at *from the container* (see [Networking notes](#networking-notes)). Without it, everything else still works; Home Assistant monitors say "Home Assistant isn't connected (Settings → Sources)".
 
 ## Moving between the add-on and Docker
 
@@ -240,6 +242,6 @@ Both run the same code and read the same database format, so you can switch eith
 | Ping monitors always down, "permission denied" | See the ping note in [Networking notes](#networking-notes). |
 | Can't monitor something on the same machine | `localhost` is the container. Use the host IP or `host.docker.internal`. |
 | `.local` names don't resolve | Use IP addresses or `network_mode: host`. |
-| HA entity monitors say "Home Assistant API not available" | Set `HA_URL` and `HA_TOKEN`, then `docker compose up -d`. |
+| Home Assistant monitors say "Home Assistant isn’t connected" | Connect it in **Settings → Sources** (or set `HA_URL` and `HA_TOKEN`, then `docker compose up -d`). |
 | Times in alerts are off by hours | Set `TZ`. |
 | Permission errors on `./data` (SELinux hosts such as Fedora) | Mount with `./data:/data:Z`. |

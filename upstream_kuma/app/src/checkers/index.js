@@ -3,6 +3,7 @@ import { checkTcp, checkPing, checkDns } from './network.js';
 import { checkHaEntity } from './homeassistant.js';
 import { checkMinecraft } from './minecraft.js';
 import { checkSnmp } from './snmp.js';
+import { checkZabbix } from './zabbix.js';
 
 // Each checker resolves to { ok, ping?, msg, data? } or throws (treated as
 // down). It is called as fn(monitor, { previous }), where `previous` is the
@@ -17,6 +18,7 @@ export const checkers = {
   ha_entity: checkHaEntity,
   minecraft: checkMinecraft,
   snmp: checkSnmp,
+  zabbix: checkZabbix,
 };
 
-export const MONITOR_TYPES = ['group', 'http', 'tcp', 'ping', 'dns', 'ha_entity', 'minecraft', 'snmp', 'push'];
+export const MONITOR_TYPES = ['group', 'http', 'tcp', 'ping', 'dns', 'ha_entity', 'minecraft', 'snmp', 'zabbix', 'push'];
