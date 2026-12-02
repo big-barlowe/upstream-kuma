@@ -11,6 +11,7 @@ import { isOid } from './snmp.js';
 import { buildLibrary, mibLibrary, parseMib, setMibLibrary, splitModules } from './mib.js';
 import { parseTagExpr, renameInExpr } from '../public/js/filter.js';
 import { normalizeValueProblem, inScope, SEVERITIES } from './problems.js';
+import { ACTION_DAYS, attachBlobs, captureState, describeChanges, diffStates, fieldLabel, keepBlobs, keysOf, ref, summaryParts, summaryText, undoChanges } from './actions.js';
 import { PASSWORD_MIN, SESSION_COOKIE, clearCookie, cookie, hashPassword, parseCookies, publicUser, randomToken, scopeView, sha256, verifyPassword } from './auth.js';
 import { CALLBACK_PATH, GOOGLE_DEFAULTS, GOOGLE_ISSUER, OIDC_DEFAULTS, Oidc, STATE_COOKIE, groupsOf } from './oidc.js';
 
@@ -153,6 +154,29 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     tagIds: store.monitorTagIds(m.id),
   });
 
+  // ---- the Actions log (actions.js) ------------------------------------------
+  // `record` runs a change and logs what it did, as a diff of the
+  // configuration before and after, with `describe(result, changes)` →
+  // { kind, summary } for the list. Changes that change nothing aren't
+  // logged. `keep`: entity keys whose uploaded icon the change may delete.
+  const recordAction = (who, fn, describe, { keep = [], undoes = null } = {}) => {
+    const before = captureState(store);
+    const blobs = keepBlobs(store, keep);
+    const result = fn();
+    const changes = attachBlobs(diffStates(before, captureState(store)), blobs);
+    if (!changes.length) return { result, id: null };
+    const at = Date.now();
+    store.pruneActions(at - ACTION_DAYS * 86400000);
+    const { kind, summary } = describe(result, changes);
+    const id = store.addAction({ at, actor: actor(who), kind, summary, changes, undoes });
+    engine.touch();
+    return { result, id };
+  };
+  const record = (who, fn, describe, opts) => recordAction(who, fn, describe, opts).result;
+  const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const nameOfMonitor = (id) => (id == null ? null : store.getMonitor(Number(id))?.name ?? `#${id}`);
+  const monRef = (id) => ref('m', Number(id), nameOfMonitor(id));
+
   // Public: the Docker healthcheck polls it.
   route('GET', '/api/info', () => ({ version: VERSION, addon: isAddon, directAccess: config.allowDirectAccess }), 'public');
 
@@ -201,7 +225,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
 
   route('GET', '/api/monitors/:id', ({ params }) => monitorDetail(monitorOr404(params.id)));
 
-  route('POST', '/api/monitors', ({ body }) => {
+  route('POST', '/api/monitors', ({ body, who }) => record(who, () => {
     const data = normalizeMonitor(body);
     const upload = iconUpload(body, data, null);
     const parentIds = idList(body.parentIds) ?? [];
@@ -217,9 +241,9 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     engine.reload([id, ...childIds]);
     iconsChanged(id);
     return monitorDetail(store.getMonitor(id));
-  });
+  }, (m) => ({ kind: 'monitor', summary: `Added ${ref('m', m.id, m.name)}` })));
 
-  route('PUT', '/api/monitors/:id', ({ params, body, who }) => {
+  route('PUT', '/api/monitors/:id', ({ params, body, who }) => record(who, () => {
     const existing = monitorOr404(params.id);
     const data = normalizeMonitor(body, existing);
     const upload = iconUpload(body, data, existing.id);
@@ -238,29 +262,38 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     engine.reload([existing.id, ...oldChildren, ...(childIds ?? [])], { by: actor(who) });
     iconsChanged(existing.id);
     return monitorDetail(store.getMonitor(existing.id));
-  });
+  }, (m, changes) => {
+    const was = changes.find((c) => c.key === `m:${m.id}`)?.fields?.name?.b;
+    return { kind: 'monitor', summary: `Edited ${ref('m', m.id, m.name)}${was ? ` (was ${was})` : ''}` };
+  }, { keep: keysOf('m', [Number(params.id)]) }));
 
-  route('DELETE', '/api/monitors/:id', ({ params }) => {
+  route('DELETE', '/api/monitors/:id', ({ params, who }) => {
     const m = monitorOr404(params.id);
-    const orphans = engine.graph.childrenOf(m.id);
-    store.deleteMonitor(m.id);
-    engine.reload(orphans);
-    iconsChanged(null);
-    return { ok: true };
+    return record(who, () => {
+      const orphans = engine.graph.childrenOf(m.id);
+      store.deleteMonitor(m.id);
+      engine.reload(orphans);
+      iconsChanged(null);
+      return { ok: true };
+    }, () => ({ kind: 'monitor', summary: `Deleted ${ref('m', m.id, m.name)}` }), { keep: keysOf('m', [m.id]) });
   });
 
   route('POST', '/api/monitors/:id/pause', ({ params, who }) => {
     const m = monitorOr404(params.id);
-    store.updateMonitor(m.id, { active: false });
-    engine.reload([m.id], { by: actor(who) });
-    return { ok: true };
+    return record(who, () => {
+      store.updateMonitor(m.id, { active: false });
+      engine.reload([m.id], { by: actor(who) });
+      return { ok: true };
+    }, () => ({ kind: 'pause', summary: `Paused ${ref('m', m.id, m.name)}` }));
   });
 
-  route('POST', '/api/monitors/:id/resume', ({ params }) => {
+  route('POST', '/api/monitors/:id/resume', ({ params, who }) => {
     const m = monitorOr404(params.id);
-    store.updateMonitor(m.id, { active: true });
-    engine.reload([m.id]);
-    return { ok: true };
+    return record(who, () => {
+      store.updateMonitor(m.id, { active: true });
+      engine.reload([m.id]);
+      return { ok: true };
+    }, () => ({ kind: 'pause', summary: `Resumed ${ref('m', m.id, m.name)}` }));
   });
 
   // Bulk edit (the list's selection): `set` takes the general settings
@@ -278,6 +311,15 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const config = body.config && typeof body.config === 'object' && !Array.isArray(body.config) ? body.config : {};
     if (Object.keys(config).length && new Set(monitors.map((m) => m.type)).size > 1) throw new HttpError(400, 'Type settings can only be changed on monitors of one type');
     if (!Object.keys(set).length && !Object.keys(config).length) throw new HttpError(400, 'Nothing to change');
+    return record(who, () => bulkEdit(ids, monitors, set, config, who), (_, changes) => {
+      const n = count(changes.filter((c) => c.key.startsWith('m:')).length, 'monitor');
+      const keys = [...Object.keys(set), ...Object.keys(config).map((k) => `config.${k}`)];
+      if (keys.length === 1 && keys[0] === 'active') return { kind: 'pause', summary: `${set.active ? 'Resumed' : 'Paused'} ${n}` };
+      return { kind: 'bulk', summary: `Changed ${keys.map((k) => fieldLabel(k).toLowerCase()).join(', ')} on ${n}` };
+    });
+  });
+
+  const bulkEdit = (ids, monitors, set, config, who) => {
     store.tx(() => {
       for (const m of monitors) {
         const data = normalizeMonitor({ ...set, config: { ...m.config, ...config } }, m);
@@ -288,7 +330,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     engine.reload(ids, { by: actor(who) });
     if (Object.keys(config).length) iconsChanged(null);
     return { ok: true, monitors: ids.length };
-  });
+  };
 
   // The settings the bulk edit shows, for the selected monitors.
   route('POST', '/api/monitors/settings', ({ body }) => (idList(body.ids) ?? []).slice(0, 5000).map((id) => monitorOr404(id)).map((m) => ({
@@ -305,19 +347,28 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   // Drag-and-drop in the tree: move a monitor from one parent to another
   // (fromParentId/toParentId null = top level), or with link=true add the
   // new parent while keeping the old one.
-  route('POST', '/api/monitors/:id/move', ({ params, body }) => {
+  route('POST', '/api/monitors/:id/move', ({ params, body, who }) => {
     const m = monitorOr404(params.id);
-    moveMonitors([{ id: m.id, fromParentId: body.fromParentId ?? null }], body.toParentId, body.link);
-    return monitorDetail(store.getMonitor(m.id));
+    return record(who, () => {
+      moveMonitors([{ id: m.id, fromParentId: body.fromParentId ?? null }], body.toParentId, body.link);
+      return monitorDetail(store.getMonitor(m.id));
+    }, () => ({ kind: 'move', summary: moveSummary(ref('m', m.id, m.name), body.toParentId, body.link) }));
   });
+
+  const moveSummary = (what, to, link) => (to == null
+    ? `Moved ${what} to the top`
+    : `${link ? 'Linked' : 'Moved'} ${what} under ${monRef(to)}`);
 
   // The same for several monitors at once: moves = [{id, fromParentId}].
   // Without a fromParentId (selected in Flows, not under one particular
   // parent) a move replaces all of the monitor's parents. A monitor whose
   // parent is moving too stays under it, so moved subtrees keep their shape.
-  route('POST', '/api/monitors/move', ({ body }) => {
+  route('POST', '/api/monitors/move', ({ body, who }) => {
     if (!Array.isArray(body.moves) || !body.moves.length) throw new HttpError(400, 'Nothing to move');
-    return { ok: true, ...moveMonitors(body.moves, body.toParentId, body.link) };
+    return record(who, () => ({ ok: true, ...moveMonitors(body.moves, body.toParentId, body.link) }), (res) => ({
+      kind: 'move',
+      summary: moveSummary(res.moved === 1 && body.moves.length === 1 ? monRef(body.moves[0].id) : count(res.moved, 'monitor'), body.toParentId, body.link),
+    }));
   });
 
   const moveMonitors = (list, toParentId, link) => {
@@ -347,11 +398,11 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return { moved, along };
   };
 
-  route('POST', '/api/edges/remove', ({ body }) => {
+  route('POST', '/api/edges/remove', ({ body, who }) => record(who, () => {
     store.removeEdge(Number(body.parentId), Number(body.childId));
     engine.reload([Number(body.childId)]);
     return { ok: true };
-  });
+  }, () => ({ kind: 'move', summary: `Unlinked ${monRef(body.childId)} from ${monRef(body.parentId)}` })));
 
   // ?hours=N (the last N hours), or ?from=&to= (ms; no `to` = until now) for
   // the zoomable chart. At most 90 days at a time.
@@ -494,7 +545,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return null;
   };
 
-  route('POST', '/api/tags', ({ body }) => {
+  route('POST', '/api/tags', ({ body, who }) => record(who, () => {
     const t = normalizeTag(body);
     uniqueTagName(t.name, null);
     const upload = tagIconUpload(body, t, null);
@@ -505,20 +556,22 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     });
     engine.touch();
     return store.getTag(id);
-  });
+  }, (t) => ({ kind: 'tag', summary: `Created tag ${ref('t', t.id, t.name)}` })));
 
   // The order decides which tag's icon a monitor with several gets.
-  route('POST', '/api/tags/order', ({ body }) => {
+  route('POST', '/api/tags/order', ({ body, who }) => {
     const ids = idList(body.ids);
     if (!ids) throw new HttpError(400, 'Expected ids: a list of tag ids');
     if (ids.some((id) => !store.getTag(id))) throw new HttpError(400, 'Unknown tag');
-    store.tx(() => store.orderTags([...new Set(ids)]));
-    engine.touch();
-    iconsChanged(null);
-    return store.listTags();
+    return record(who, () => {
+      store.tx(() => store.orderTags([...new Set(ids)]));
+      engine.touch();
+      iconsChanged(null);
+      return store.listTags();
+    }, () => ({ kind: 'tag', summary: 'Reordered tags' }));
   });
 
-  route('PUT', '/api/tags/:id', ({ params, body }) => {
+  route('PUT', '/api/tags/:id', ({ params, body, who }) => record(who, () => {
     const existing = tagOr404(params.id);
     const t = normalizeTag(body, existing);
     uniqueTagName(t.name, existing.id);
@@ -545,13 +598,22 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     engine.touch();
     iconsChanged(null);
     return store.getTag(existing.id);
-  });
+  }, (t, changes) => {
+    const was = changes.find((c) => c.key === `t:${t.id}`)?.fields?.name?.b;
+    return { kind: 'tag', summary: was ? `Renamed tag ${ref('t', t.id, was)} to ${ref('t', t.id, t.name)}` : `Changed tag ${ref('t', t.id, t.name)}` };
+  }, { keep: keysOf('t', [Number(params.id)]) }));
 
-  route('DELETE', '/api/tags/:id', ({ params }) => {
-    store.deleteTag(tagOr404(params.id).id);
-    engine.touch();
-    iconsChanged(null);
-    return { ok: true };
+  route('DELETE', '/api/tags/:id', ({ params, who }) => {
+    const tag = tagOr404(params.id);
+    return record(who, () => {
+      store.deleteTag(tag.id);
+      engine.touch();
+      iconsChanged(null);
+      return { ok: true };
+    }, (_, changes) => {
+      const n = changes.filter((c) => c.key.startsWith('m:')).length;
+      return { kind: 'tag', summary: `Deleted tag ${ref('t', tag.id, tag.name)}${n ? ` (from ${count(n, 'monitor')})` : ''}` };
+    }, { keep: keysOf('t', [tag.id]) });
   });
 
   route('GET', '/api/tags/:id/icon', ({ params, view }) => {
@@ -565,7 +627,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
 
   // Add (or with remove=true, take off) a tag on several monitors at once,
   // optionally including everything downstream of them.
-  route('POST', '/api/tags/:id/apply', ({ params, body }) => {
+  route('POST', '/api/tags/:id/apply', ({ params, body, who }) => record(who, () => {
     const tag = tagOr404(params.id);
     const ids = idList(body.monitorIds) ?? [];
     if (ids.some((id) => !engine.monitors.has(id))) throw new HttpError(400, 'Unknown monitor');
@@ -580,7 +642,11 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       iconsChanged(null);
     }
     return { ok: true, changed, monitors: targets.size };
-  });
+  }, (res) => {
+    const name = ref('t', Number(params.id), store.getTag(Number(params.id))?.name);
+    const n = count(res.changed, 'monitor');
+    return { kind: 'tag', summary: body.remove ? `Removed ${name} from ${n}` : `Tagged ${n} with ${name}` };
+  }));
 
   // ---- CSV import & export -------------------------------------------------
 
@@ -597,7 +663,11 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   // With dryRun nothing is saved; the result says what would happen.
   route('POST', '/api/csv/import', ({ body, who }) => {
     const mode = ['add', 'update', 'skip'].includes(body.mode) ? body.mode : 'add';
-    const res = importCsv(store, String(body.csv ?? ''), { mode, dryRun: Boolean(body.dryRun) });
+    const run = () => importCsv(store, String(body.csv ?? ''), { mode, dryRun: Boolean(body.dryRun) });
+    const res = body.dryRun ? run() : record(who, run, (r) => ({
+      kind: 'import',
+      summary: `Imported a CSV: ${[r.created && `${count(r.created, 'monitor')} added`, r.updated && `${r.updated} updated`, r.tagsCreated && count(r.tagsCreated, 'new tag')].filter(Boolean).join(', ') || 'no changes'}`,
+    }));
     if (res.applied) {
       for (const u of res.uploads) icons.saveUpload(u.id, u.img);
       engine.reload(res.affected, { by: actor(who) });
@@ -623,7 +693,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return store.listNotifications().map((n) => (n.type === 'webpush' ? { ...n, devices: devices.filter((d) => d.channelIds.includes(n.id)).length } : n));
   });
 
-  route('POST', '/api/notifications', ({ body }) => {
+  route('POST', '/api/notifications', ({ body, who }) => record(who, () => {
     const n = normalizeNotification(body);
     const id = store.tx(() => {
       const newId = store.createNotification(n);
@@ -632,18 +702,23 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       return newId;
     });
     return store.getNotification(id);
-  });
+  }, (c) => ({ kind: 'notify', summary: `Added channel ${c.name}` })));
 
-  route('PUT', '/api/notifications/:id', ({ params, body }) => {
+  route('PUT', '/api/notifications/:id', ({ params, body, who }) => {
     const id = Number(params.id);
     if (!store.getNotification(id)) throw new HttpError(404, 'Notification not found');
-    store.updateNotification(id, normalizeNotification(body));
-    return store.getNotification(id);
+    return record(who, () => {
+      store.updateNotification(id, normalizeNotification(body));
+      return store.getNotification(id);
+    }, (c) => ({ kind: 'notify', summary: `Changed channel ${c.name}` }));
   });
 
-  route('DELETE', '/api/notifications/:id', ({ params }) => {
-    store.deleteNotification(Number(params.id));
-    return { ok: true };
+  route('DELETE', '/api/notifications/:id', ({ params, who }) => {
+    const c = store.getNotification(Number(params.id));
+    return record(who, () => {
+      store.deleteNotification(Number(params.id));
+      return { ok: true };
+    }, () => ({ kind: 'notify', summary: `Deleted channel ${c?.name}` }));
   });
 
   route('POST', '/api/notifications/test', async ({ body }) => {
@@ -716,17 +791,25 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
 
   route('GET', '/api/rules', () => store.listRules());
 
-  route('POST', '/api/rules', ({ body }) => store.getRule(store.createRule(normalizeRule(body))));
+  const ruleName = (changes, id) => changes.find((c) => c.key === `r:${id}`)?.name ?? 'a notification rule';
 
-  route('PUT', '/api/rules/:id', ({ params, body }) => {
+  route('POST', '/api/rules', ({ body, who }) => record(who, () => store.getRule(store.createRule(normalizeRule(body))),
+    (r, changes) => ({ kind: 'notify', summary: `Added ${ruleName(changes, r.id)}` })));
+
+  route('PUT', '/api/rules/:id', ({ params, body, who }) => {
     const existing = ruleOr404(params.id);
-    store.updateRule(existing.id, normalizeRule(body, existing));
-    return store.getRule(existing.id);
+    return record(who, () => {
+      store.updateRule(existing.id, normalizeRule(body, existing));
+      return store.getRule(existing.id);
+    }, (r, changes) => ({ kind: 'notify', summary: `Changed ${ruleName(changes, r.id)}` }));
   });
 
-  route('DELETE', '/api/rules/:id', ({ params }) => {
-    if (!store.deleteRule(Number(params.id))) throw new HttpError(404, 'Rule not found');
-    return { ok: true };
+  route('DELETE', '/api/rules/:id', ({ params, who }) => {
+    ruleOr404(params.id);
+    return record(who, () => {
+      store.deleteRule(Number(params.id));
+      return { ok: true };
+    }, (_, changes) => ({ kind: 'notify', summary: `Deleted ${ruleName(changes, Number(params.id))}` }));
   });
 
   // Value problems come with who they watch: [{ monitorId, state, since, value }]
@@ -795,14 +878,14 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       });
   }, 'view');
 
-  route('POST', '/api/problems', ({ body }) => {
+  route('POST', '/api/problems', ({ body, who }) => record(who, () => {
     const p = { kind: 'value', ...normalizeValueProblem(body, undefined, store.listTags()) };
     const id = store.createProblem(p);
     engine.reload(watchedBy(p));
     return problemsWithCoverage().find((x) => x.id === id);
-  });
+  }, (p) => ({ kind: 'problem', summary: `Added problem definition ${p.name}` })));
 
-  route('PUT', '/api/problems/:id', ({ params, body }) => {
+  route('PUT', '/api/problems/:id', ({ params, body, who }) => record(who, () => {
     const existing = problemOr404(params.id);
     if (existing.kind === 'down') {
       const name = String(body.name ?? existing.name).trim();
@@ -817,13 +900,17 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       engine.reload([...new Set([...watchedBy(existing), ...watchedBy({ ...existing, ...next })])]);
     }
     return problemsWithCoverage().find((x) => x.id === existing.id);
-  });
+  }, (p) => ({ kind: 'problem', summary: `Changed problem definition ${p.name}` })));
 
   // Rules that named only this problem would become "any problem" without
   // it, so they go too (the page warns first); others just drop it.
-  route('DELETE', '/api/problems/:id', ({ params }) => {
+  route('DELETE', '/api/problems/:id', ({ params, who }) => {
     const existing = problemOr404(params.id);
     if (existing.kind === 'down') throw new HttpError(400, "The built-in problem definition can't be deleted");
+    return record(who, () => deleteProblem(existing), () => ({ kind: 'problem', summary: `Deleted problem definition ${existing.name}` }));
+  });
+
+  const deleteProblem = (existing) => {
     let rulesDeleted = 0;
     store.tx(() => {
       for (const r of store.listRules()) {
@@ -839,7 +926,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     });
     engine.forgetProblem(existing.id);
     return { ok: true, rulesDeleted };
-  });
+  };
 
   // ---- alert log & settings -------------------------------------------------
 
@@ -849,6 +936,70 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     if (!v) return store.listAlerts(limit);
     return store.listAlerts(limit * 10).filter((a) => v.visible.has(a.monitorId)).slice(0, limit).map((a) => redactAlert(a, v.visible));
   }, 'view');
+
+  // ---- the Actions log ---------------------------------------------------------
+
+  route('GET', '/api/actions', ({ query }) => ({
+    days: ACTION_DAYS,
+    actions: store.listActions({ before: query.before ? Number(query.before) : null, limit: int(query.limit, 50, 1, 200) }).map(forPage),
+  }));
+  // The summary as text, and in parts for the page to draw tags and monitors.
+  const forPage = (a) => ({ ...a, summary: summaryText(a.summary), parts: summaryParts(a.summary) });
+
+  const actionOr404 = (id) => store.getAction(Number(id)) ?? (() => { throw new HttpError(404, 'Action not found'); })();
+
+  // One action with what it changed, described for the page.
+  route('GET', '/api/actions/:id', ({ params }) => {
+    const { changes, ...a } = actionOr404(params.id);
+    return { ...forPage(a), changes: describeChanges(changes, captureState(store)) };
+  });
+
+  // Undo an action. With dryRun, nothing is saved: the result is what the
+  // undo would change ({ changes, skipped }), as the confirmation shows it.
+  // An undo is an action too, so undoing it redoes the original.
+  const ROLLBACK = Symbol('rollback');
+  route('POST', '/api/actions/:id/undo', ({ params, body, who }) => {
+    const a = actionOr404(params.id);
+    if (a.undoneBy) throw new HttpError(409, 'That has already been undone');
+    if (body.dryRun) {
+      const before = captureState(store);
+      let preview;
+      try {
+        store.tx(() => {
+          const { skipped } = undoChanges(store, a.changes);
+          const after = captureState(store);
+          preview = { changes: describeChanges(diffStates(before, after), after), skipped };
+          throw ROLLBACK;
+        });
+      } catch (err) {
+        if (err !== ROLLBACK) throw err;
+      }
+      return preview;
+    }
+    // Undoing an undo redoes the action it undid, and so on down the chain.
+    let root = a;
+    let depth = 1;
+    while (root.kind === 'undo' && root.undoes && store.getAction(root.undoes)) {
+      root = store.getAction(root.undoes);
+      depth++;
+    }
+    const { result: res, id } = recordAction(who, () => store.tx(() => undoChanges(store, a.changes)),
+      () => ({ kind: 'undo', summary: `${depth % 2 ? 'Undid' : 'Redid'} “${root.summary}”` }),
+      { keep: a.changes.map((c) => c.key), undoes: a.id });
+    if (!id) throw new HttpError(409, `Nothing left to undo${res.skipped.length ? `: ${res.skipped[0].name} ${res.skipped[0].reason}` : ''}`);
+    store.setActionUndone(a.id, id);
+    // what `a` undid is in effect again
+    if (a.kind === 'undo' && a.undoes) store.setActionUndone(a.undoes, null);
+    // What the change touched comes back to life (or goes) in the engine.
+    for (const u of res.uploads) icons.saveUpload(u.id, u.img);
+    const idIn = (kind) => a.changes.filter((c) => c.key.startsWith(`${kind}:`)).map((c) => Number(c.key.split(':')[1]));
+    for (const p of idIn('p')) if (!store.getProblem(p)) engine.forgetProblem(p);
+    const monitors = idIn('m');
+    const snmp = idIn('p').length ? store.listMonitors().filter((m) => m.type === 'snmp').map((m) => m.id) : [];
+    engine.reload([...new Set([...monitors, ...snmp])].filter((m) => store.getMonitor(m)), { by: actor(who) });
+    iconsChanged(null);
+    return { ok: true, id, skipped: res.skipped };
+  });
 
   route('GET', '/api/settings', () => store.getSettings());
   route('PUT', '/api/settings', ({ body }) => {

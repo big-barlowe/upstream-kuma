@@ -280,6 +280,23 @@ export const MIGRATIONS = [
   );
   CREATE INDEX push_devices_user ON push_devices(user_id);
   `,
+  // v16: the Actions log (actions.js): what each change through the app did,
+  // as a diff of what it touched, so it can be undone. `undoes` is the action
+  // an undo reversed; `undone_by` the undo that reversed this one. Kept 30 days.
+  `
+  CREATE TABLE actions (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    at        INTEGER NOT NULL,
+    actor     TEXT,
+    kind      TEXT    NOT NULL,
+    summary   TEXT    NOT NULL,
+    count     INTEGER NOT NULL,
+    changes   TEXT    NOT NULL,
+    undoes    INTEGER,
+    undone_by INTEGER
+  );
+  CREATE INDEX actions_at ON actions(at);
+  `,
 ];
 
 const TAG_COLS = 'id, name, color, icon, icon_updated_at AS iconV';
@@ -903,6 +920,81 @@ export class Store {
   }
 
   // ---- settings -----------------------------------------------------------
+
+  // ---- the Actions log -----------------------------------------------------
+
+  addAction(a) {
+    return Number(this.q('INSERT INTO actions (at, actor, kind, summary, count, changes, undoes) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(a.at, a.actor ?? null, a.kind, a.summary, a.changes.length, JSON.stringify(a.changes), a.undoes ?? null).lastInsertRowid);
+  }
+
+  // Newest first, without the changes; `before` (an id) pages back.
+  listActions({ before = null, limit = 50 } = {}) {
+    const cols = `SELECT a.id, a.at, a.actor, a.kind, a.summary, a.count, a.undoes, a.undone_by, u.at AS undone_at, u.actor AS undone_actor
+      FROM actions a LEFT JOIN actions u ON u.id = a.undone_by`;
+    const rows = before == null
+      ? this.q(`${cols} ORDER BY a.id DESC LIMIT ?`).all(limit)
+      : this.q(`${cols} WHERE a.id < ? ORDER BY a.id DESC LIMIT ?`).all(before, limit);
+    return rows.map((r) => ({
+      id: r.id, at: r.at, actor: r.actor, kind: r.kind, summary: r.summary, count: r.count, undoes: r.undoes,
+      undone: r.undone_by == null ? null : { id: r.undone_by, at: r.undone_at, actor: r.undone_actor },
+    }));
+  }
+
+  getAction(id) {
+    const r = this.q('SELECT * FROM actions WHERE id = ?').get(id);
+    return r ? { id: r.id, at: r.at, actor: r.actor, kind: r.kind, summary: r.summary, count: r.count, changes: JSON.parse(r.changes), undoes: r.undoes, undoneBy: r.undone_by } : null;
+  }
+
+  setActionUndone(id, undoneBy) {
+    this.q('UPDATE actions SET undone_by = ? WHERE id = ?').run(undoneBy, id);
+  }
+
+  pruneActions(before) {
+    this.q('DELETE FROM actions WHERE at < ?').run(before);
+  }
+
+  // Putting back what an undo recreates, under the ids it had.
+  restoreMonitor(id, m) {
+    this.q(
+      `INSERT INTO monitors (id, name, type, config, interval, retries, retry_interval, timeout,
+         resend_interval, parent_mode, active, description, icon, icon_size, push_token, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id, m.name, m.type, JSON.stringify(m.config ?? {}), m.interval, m.retries, m.retryInterval,
+      m.timeout, m.resendInterval, m.parentMode, m.active ? 1 : 0, m.description ?? '',
+      m.icon ?? '', m.iconSize ?? 100, m.pushToken ?? null, m.createdAt ?? Date.now()
+    );
+  }
+
+  restoreTag(id, t) {
+    this.q('INSERT INTO tags (id, name, color, icon, position, icon_updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, t.name, t.color, t.icon ?? '', t.position ?? 0, t.iconV ?? 0);
+  }
+
+  // [{id, position}], for the Actions log (listTags doesn't send positions).
+  tagPositions() {
+    return new Map(this.q('SELECT id, position FROM tags').all().map((r) => [r.id, r.position]));
+  }
+
+  setTagPosition(id, position) {
+    this.q('UPDATE tags SET position = ? WHERE id = ?').run(position, id);
+  }
+
+  restoreRule(id, r) {
+    this.q('INSERT INTO notification_rules (id, channel_ids, problem_ids, tag_ids, tag_match, tag_expr, downstream, min_severity) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, ...this.#ruleValues(r));
+  }
+
+  restoreProblem(id, p) {
+    this.q('INSERT INTO problems (id, kind, name, severity, config) VALUES (?, ?, ?, ?, ?)')
+      .run(id, p.kind, p.name, p.severity ?? 'warning', JSON.stringify(p.config ?? {}));
+  }
+
+  restoreNotification(id, n) {
+    this.q('INSERT INTO notifications (id, name, type, config, active) VALUES (?, ?, ?, ?, ?)')
+      .run(id, n.name, n.type, JSON.stringify(n.config ?? {}), n.active === false ? 0 : 1);
+  }
 
   // ---- users and sessions
 

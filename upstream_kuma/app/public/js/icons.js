@@ -95,6 +95,7 @@ const ACTION_ICONS = {
   settings: ['M4 7h10M18 7h2M4 17h2M10 17h10', 'M14 5v4M18 5v4M6 15v4M10 15v4'],
   refresh: ['M19.5 12a7.5 7.5 0 1 1-2.2-5.3', 'M19.5 4.5v4h-4'],
   'go-to': ['M7.5 16.5l9-9', 'M9.5 7.5h7v7'],
+  undo: ['M9 14.5 4.5 10 9 5.5', 'M4.5 10h10a5 5 0 0 1 0 10H11'],
 };
 export const actionIcon = (name, size = 16) => svg('svg', { class: `act act-${name}`, viewBox: '0 0 24 24', width: size, height: size, 'aria-hidden': 'true' },
   ACTION_ICONS[name].map((d) => svg('path', { d })));

@@ -288,6 +288,17 @@ The provider may sign in whoever is already signed in there without asking, whic
 
 That page has a column reference. The [full guide](https://github.com/big-barlowe/upstream-kuma/blob/main/docs/csv.md) covers every column and value, with examples.
 
+## Actions (undo)
+
+**Actions** (in the header; on a phone, at the end of Settings' tabs; admins only) lists the changes made in the last 30 days, newest first, with who made them. Click one to see what it changed. **Undo** shows what it will change before doing it:
+
+- Settings go back to what they were, tags it added come off (monitors that had the tag before keep it), tags it removed go back on, moved monitors return to their old parents.
+- Something it deleted comes back with the same id, so notification rules and links find it again. A deleted monitor's heartbeat history doesn't come back.
+- Something it created is deleted, unless it was changed since.
+- Anything changed again since the action is left alone and listed, so undoing an old action never throws away later work. Undo refuses a move that would now make a loop.
+
+Undoing is an action too, so **Redo** puts it back. Logged are monitors (adding, editing, deleting, pausing, moving, bulk edits, CSV imports), tags, notification channels, rules and problem definitions; accounts, sign-in, MIBs and Settings → General are not.
+
 ## Data
 
 Everything is stored in SQLite at `/data/upstream-kuma.db` and is included in Home Assistant backups. Heartbeats older than the retention period (Settings, default 90 days) are pruned every 6 hours.

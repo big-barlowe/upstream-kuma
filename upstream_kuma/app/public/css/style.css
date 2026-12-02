@@ -122,6 +122,9 @@ kbd { background: var(--panel-2); border: 1px solid var(--border); border-radius
 .conn { background: rgba(248, 113, 113, 0.15); color: #fecaca; text-align: center; padding: 6px; border-bottom: 1px solid rgba(248, 113, 113, 0.4); }
 
 /* ---- layout ---------------------------------------------------------- */
+/* setSideWidth() in app.js; not inherited, so changing it (every frame of a
+   drag) restyles only the grid, not everything in it */
+@property --side-w { syntax: '<length>'; inherits: false; initial-value: 380px; }
 .layout {
   display: grid;
   /* the middle column is the handle that resizes the monitor list */
@@ -266,12 +269,23 @@ textarea { font-family: var(--mono); font-size: 0.85rem; resize: vertical; }
 .beat.none { background: rgba(100, 116, 139, 0.18); }
 .beat:not(.none):hover { transform: scaleY(1.12); }
 .beats.compact { height: 14px; gap: 2px; width: 72px; }
-/* fitBeats() in app.js: fewer (newest) beats, then a dot, as the list narrows */
-#tree[data-beats="7"] .beats.compact { width: 50px; }
-#tree[data-beats="7"] .beats.compact .beat:nth-child(-n+3),
-#tree[data-beats="4"] .beats.compact .beat:nth-child(-n+6) { display: none; }
-#tree[data-beats="4"] .beats.compact { width: 28px; }
-#tree[data-beats="dot"] .beats.compact, #tree:not([data-beats="dot"]) .meta-dot, #tree:not([data-beats="full"]) .pct { display: none; }
+/* fitBeats() in app.js: the list's heartbeats narrow with it (--beats-w),
+   dropping the oldest beats (data-n = how many show), then become a dot */
+#tree .beats.compact { width: var(--beats-w, 72px); }
+/* the % (and the gap before it) opens up beside the bar: anchored right and
+   clipped on the left, it comes out from behind the bar, fading in */
+/* 2px row gap + 8px = the 10px from the status to the scrollbar (row and list padding) */
+#tree .row-meta { gap: 0; margin-left: 8px; }
+#tree .pct { width: var(--pct-w, calc(3.2em + 6px)); opacity: var(--pct-o, 1); overflow: hidden; display: flex; justify-content: flex-end; }
+#tree[data-n="3"] .beats.compact .beat:nth-child(-n+7),
+#tree[data-n="4"] .beats.compact .beat:nth-child(-n+6),
+#tree[data-n="5"] .beats.compact .beat:nth-child(-n+5),
+#tree[data-n="6"] .beats.compact .beat:nth-child(-n+4),
+#tree[data-n="7"] .beats.compact .beat:nth-child(-n+3),
+#tree[data-n="8"] .beats.compact .beat:nth-child(-n+2),
+#tree[data-n="9"] .beats.compact .beat:nth-child(-n+1) { display: none; }
+#tree[data-beats="dot"] .beats.compact, #tree:not([data-beats="dot"]) .meta-dot, #tree:not([data-beats="full"]) .pct,
+#tree[data-beats="none"] .beats.compact, #tree[data-beats="none"] .meta-dot { display: none; }
 .pct { font-size: 0.75rem; color: var(--muted); width: 3.2em; flex: none; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; } /* fits 99.9% / 100%, so the beats line up */
 /* The valve (list toolbar): the bore turns a quarter across the pipe to stop the flow. */
 .valve-btn { padding: 4px 6px; display: inline-grid; place-items: center; flex: none; }
@@ -300,7 +314,8 @@ textarea { font-family: var(--mono); font-size: 0.85rem; resize: vertical; }
 /* ---- sidebar tree ---------------------------------------------------------- */
 .tree-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .tree-tools input { padding: 6px 10px; flex: 1 1 90px; width: auto; min-width: 0; }
-.pop-btn { flex: none; width: 32px; padding: 0; display: grid; place-items: center; }
+/* .btn.small's padding would push the icon off centre (it outranks .pop-btn) */
+.btn.pop-btn { flex: none; width: 32px; min-height: 32px; padding: 0; display: grid; place-items: center; }
 .pop-btn svg path { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 
 /* Pop-out: the monitor list or Flows fills the window. */
@@ -327,10 +342,11 @@ body.popout-falls .flow-select { position: static; }
 .tree-tools.editing #edit-toggle { border-color: var(--water); background: rgba(56, 189, 248, 0.18); }
 .edit-hint { font-size: 0.8rem; color: var(--muted); background: rgba(56, 189, 248, 0.07); border: 1px dashed rgba(56, 189, 248, 0.35); border-radius: 10px; padding: 8px 10px; margin: 0 0 10px; }
 .tree-empty { text-align: center; padding: 24px 8px; color: var(--muted); }
-/* Scrolls both ways; names are never cut short, so a cramped list scrolls
-   sideways instead (or drag the list wider). */
+/* Never wider than the list: fitBeats() shrinks the heartbeats to fit the
+   widest row, and once they're a dot, names give way (an ellipsis). */
 .side > .tree { flex: 1 1 auto; min-height: 120px; overflow: auto; margin: 0 -6px; padding: 0 6px; }
-.tree .branch.root { width: max-content; min-width: 100%; }
+.tree .branch.root { min-width: 100%; }
+.tree.measuring .branch.root { width: max-content; }
 
 /* Each level is drawn like a stream in Flows, running down under the
    parent's twisty: a soft bed, rounded water dashes and foam (::after), at
@@ -371,6 +387,18 @@ body.popout-falls .flow-select { position: static; }
   min-height: 34px;
   position: relative;
 }
+/* Rows out of view aren't laid out or painted: a width change (dragging the
+   list's edge) only lays out the ones you can see. Their width counts as 0,
+   so the list scrolls sideways only for rows in view that don't fit; the
+   remembered height keeps the scrollbar right. fitBeats() measures them all
+   with .measuring. */
+.row { content-visibility: auto; contain-intrinsic-size: 0px auto 34px; }
+/* The same for a whole subtree out of view, as one box (every row is 34px
+   high, so its height is known): a drag lays out only what's on screen. */
+.node-wrap.subtree { content-visibility: auto; contain-intrinsic-size: 0px auto calc(var(--rows) * 34px); }
+.tree.measuring .row, .tree.measuring .node-wrap.subtree, .row.drop-target, .row.dragging { content-visibility: visible; }
+.tree.measuring .branch.root { min-width: 0; }
+.tree.measuring .row-name { overflow: visible; }
 .row:hover { background: rgba(56, 189, 248, 0.06); }
 .row.active { background: rgba(56, 189, 248, 0.14); box-shadow: inset 2px 0 0 var(--water); }
 .row.blocked .row-name { color: var(--muted); }
@@ -383,7 +411,8 @@ body.popout-falls .flow-select { position: static; }
 .grip { color: var(--faint); cursor: grab; font-size: 0.9rem; }
 .row-main { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; color: var(--text); padding: 4px 0; }
 .row-main:hover { color: var(--text); }
-.row-name { white-space: nowrap; }
+/* names give way (an ellipsis) only once the heartbeats are down to a dot */
+.row-name { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .also { color: var(--water); font-size: 0.85rem; cursor: help; }
 .row-meta { display: flex; align-items: center; gap: 6px; flex: none; }
 .row-actions { display: flex; gap: 3px; flex: none; }
@@ -744,7 +773,9 @@ button.tag-pill:hover { border-color: var(--tag); background: color-mix(in srgb,
 .filter-chip .chip-x { width: 18px; height: 18px; }
 .filter-edit { display: inline-flex; align-items: center; gap: 6px; padding: 0; background: none; border: 0; color: inherit; font: inherit; cursor: pointer; }
 .filter-edit:hover .filter-expr { color: #fff; }
-.falls > .card-head { position: relative; }
+.falls > .card-head { position: relative; flex-wrap: nowrap; align-items: flex-start; }
+.falls-head-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.falls-corner { flex: none; display: flex; align-items: stretch; gap: 8px; }
 .expr-pop { position: absolute; top: calc(100% - 4px); left: 0; z-index: 30; width: min(460px, 100%); display: flex; flex-wrap: wrap; gap: 5px; align-items: center; padding: 10px; border-radius: 10px; background: var(--panel-solid); border: 1px solid rgba(56, 189, 248, 0.35); box-shadow: var(--shadow); }
 .expr-pop .expr-editor { padding: 0; border: 0; background: none; }
 .flow-select {
@@ -1241,6 +1272,61 @@ table.csv-columns { width: 100%; border-collapse: collapse; font-size: 0.82rem; 
 .open-value { font-family: var(--mono); font-size: 0.82rem; color: var(--muted); }
 .open-empty { margin: 4px 0; }
 
+/* ---- Actions (actions.js) ------------------------------------------------------------ */
+.actions-card { padding-block: 6px; }
+.actions-empty { margin: 10px 4px; }
+.actions-table td { vertical-align: top; }
+.actions-table .action-when { color: var(--muted); white-space: nowrap; font-size: 0.84rem; padding-top: 11px; }
+.actions-table .action-by { white-space: nowrap; font-size: 0.86rem; padding-top: 11px; }
+.actions-table .action-undo { text-align: right; white-space: nowrap; width: 1%; }
+.action-sum { display: inline-flex; align-items: baseline; gap: 7px; padding: 2px 4px 2px 0; border: 0; background: none; color: var(--text); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.action-sum:hover .action-text { text-decoration: underline; text-decoration-color: var(--faint); text-underline-offset: 3px; }
+.action-caret { display: inline-block; width: 10px; color: var(--muted); font-size: 0.95rem; line-height: 1; transition: transform 0.15s; }
+.action-sum[aria-expanded="true"] .action-caret { transform: rotate(90deg); }
+.action-count { display: block; padding-left: 17px; font-size: 0.78rem; }
+.action-undo-btn { gap: 6px; }
+.action-undone { font-size: 0.8rem; color: var(--muted); }
+.action-row.undone .action-text { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--faint); }
+.action-row.is-undo .action-text { font-weight: 500; }
+.action-text .tag-pill, .action-text .chip { margin: 0 1px; vertical-align: 1px; font-weight: 600; }
+.action-text .chip { gap: 5px; padding: 1px 7px; font-size: 0.8rem; text-decoration: none; }
+.action-row.undone .action-text .tag-pill, .action-row.undone .action-text .chip { opacity: 0.6; }
+.actions-table tr.action-row:has(+ .action-detail) td { border-bottom: 0; }
+.action-detail td { padding: 0 10px 14px 27px; }
+.actions-more { display: flex; justify-content: center; padding: 10px 0 6px; }
+.chg-list { display: flex; flex-direction: column; gap: 10px; }
+.chg { padding: 10px 12px; border-radius: 10px; background: rgba(4, 17, 31, 0.4); border: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 7px; }
+.chg-head { font-size: 0.84rem; color: var(--muted); }
+.chg-what { font-weight: 600; color: var(--text); }
+.chg-fields { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 0.86rem; }
+.chg-fields li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.chg-label { color: var(--muted); min-width: 8em; }
+.chg-from { color: var(--muted); overflow-wrap: anywhere; }
+.chg-to { overflow-wrap: anywhere; }
+.chg-arrow { color: var(--faint); }
+.chg-set { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; min-width: 0; }
+.chg-ref { display: inline-flex; align-items: center; gap: 3px; min-width: 0; }
+.chg-sign { width: 0.8em; text-align: center; font-weight: 700; color: var(--muted); }
+.chg-ref.add .chg-sign { color: var(--text); }
+.chg-ref.remove .tag-pill, .chg-ref.remove .chip { opacity: 0.55; }
+.chg-items { display: flex; flex-wrap: wrap; gap: 5px; }
+.chg-items { align-items: center; }
+.chg-items .chip, .chg-set .chip { gap: 6px; padding: 2px 9px; font-size: 0.8rem; text-decoration: none; }
+.chip.box { border-radius: 7px; }
+.chip.gone { color: var(--muted); border-style: dashed; }
+.tag-pill.gone { opacity: 0.6; border-style: dashed; }
+.modal:has(.undo-preview) { width: min(580px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; }
+.undo-preview { display: flex; flex-direction: column; gap: 10px; }
+.undo-preview p { margin: 0; }
+.undo-skip-head { font-weight: 600; }
+.undo-skipped { margin: 0; padding-left: 18px; font-size: 0.86rem; color: var(--muted); display: flex; flex-direction: column; gap: 3px; }
+.undo-skipped b { color: var(--text); font-weight: 600; }
+.action-when-inline { display: none; }
+body.phone .action-when-inline { display: inline; }
+body.phone .actions-table thead, body.phone .actions-table .action-by, body.phone .actions-table .action-when { display: none; }
+body.phone .action-detail td { padding-left: 10px; }
+body.phone .action-undo-btn { padding-inline: 9px; }
+
 /* ---- monitor page: Monitored data --------------------------------------------------- */
 .mon-data > p { margin: 0 0 8px; }
 .mon-data-problem { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-weight: 600; }
@@ -1412,8 +1498,9 @@ body.phone .filter-icon.on { color: var(--water); border-color: var(--water); bo
 body.phone .trace-x { display: grid; place-items: center; flex: none; width: 24px; height: 24px; }
 body.phone .flow-focus { flex-wrap: nowrap; min-width: 0; }
 body.phone .trace-chip { flex: 0 1 auto; min-width: 0; height: 34px; padding: 0 6px 0 11px; }
-body.phone .falls-title, body.phone .falls-tools { pointer-events: none; min-width: 0; }
-body.phone .flow-focus > *, body.phone .falls-tools > *, body.phone .expr-pop { pointer-events: auto; }
+body.phone .falls-head-main { display: contents; }
+body.phone .falls-title, body.phone .falls-tools, body.phone .falls-corner { pointer-events: none; min-width: 0; }
+body.phone .flow-focus > *, body.phone .falls-tools > *, body.phone .falls-corner > *, body.phone .expr-pop { pointer-events: auto; }
 body.phone .flow-focus { gap: 6px; }
 body.phone .focus-chip, body.phone #select-toggle, body.phone .flow-focus > .btn { font-size: 0.8rem; background: color-mix(in srgb, var(--panel-solid) 84%, transparent); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
 body.phone .focus-chip { max-width: 100%; }

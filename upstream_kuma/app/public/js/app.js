@@ -9,6 +9,7 @@ import { parseTagExpr, exprName } from './filter.js';
 import { snmpSnapshot, snmpSummary, snmpSections, renderSnmpBrowser, mibLibraryCard } from './snmp.js';
 import { monitorSeverity, unresolvedTable, sevBadge, SEVERITIES, monitoredData } from './problems.js';
 import { renderUsers, renderAccount } from './users.js';
+import { renderActions, refreshActions } from './actions.js';
 
 const POLL_MS = 3000;
 const $ = (sel) => document.querySelector(sel);
@@ -237,6 +238,7 @@ function onState() {
     paintUnresolved?.(state);
     refreshAlerts?.();
   }
+  if (r?.name === 'actions') refreshActions();
   // opened by a link before the monitors had loaded
   if (r?.name === 'snmp' && !$('#main .snmp-browser') && state.byId.has(r.id)) renderSnmpBrowser($('#main'), state.byId.get(r.id), { pick: r.pick, navigate: go });
 }
@@ -302,9 +304,18 @@ function renderTree() {
   // changed, only the rows whose status, heartbeats or highlight changed are
   // touched.
   const key = listKey(vis);
-  if (key === listShown.key && listShown.rows.length && $('#tree').contains(listShown.rows[0].el)) return refreshRows();
-  listShown = { key, rows: [], branches: [] };
+  const links = rowHref(0);
+  if (key === listShown.key && listShown.rows.length && $('#tree').contains(listShown.rows[0].el)) {
+    // the rows stay, but where they lead depends on the page
+    if (links !== listShown.links) {
+      listShown.links = links;
+      for (const r of listShown.rows) r.el.querySelector('.row-main')?.setAttribute('href', rowHref(r.id));
+    }
+    return refreshRows();
+  }
+  listShown = { key, links, rows: [], branches: [] };
   drawTree(vis);
+  beatsNeed = null;
   fitBeats();
   watchBranches();
 }
@@ -320,6 +331,10 @@ function listKey(vis) {
   }
   return parts.join('|');
 }
+
+// Where a row leads: on a monitor's page (or its All data), that monitor's
+// page; anywhere else Flows, tracing it with its details open.
+const rowHref = (id) => (['monitor', 'snmp'].includes(ui.route?.name) ? `#/monitor/${id}` : `#/?focus=${id}&info=${id}`);
 
 function rowState(m) {
   const active = ['monitor', 'snmp'].includes(ui.route?.name) ? ui.route.id === m.id : ui.route?.name === 'dashboard' && ui.info === m.id;
@@ -377,30 +392,69 @@ function watchBranches() {
   for (const b of $('#tree').querySelectorAll('.branch:not(.root)')) branchSeen.observe(b);
 }
 
-// At full size the heartbeats come with the uptime %; narrower, they get
-// shorter (7, then 4 beats, without the %) and finally become a status dot,
-// whatever fits the widest row. Rerun on every render and whenever the list
-// is resized.
-const BEAT_STEPS = ['full', '7', '4', 'dot'];
-let beatsFitted = '';
+// At full size the heartbeats come with the uptime %. Narrower, the %
+// slides in behind the bar and fades, then the bar narrows smoothly: its beats get thinner,
+// then the oldest drop one at a time, down to BEATS.min; then it's a status
+// dot, which stays at the right edge while names give way (an ellipsis).
+// One width for every row, so they line up: what the widest row leaves.
+const BEATS = { w: 72, gap: 2, beat: 3, min: 3, slots: 10 };
+// What the widest row needs besides its heartbeats, and with the full bar and
+// %: measured when the rows change (null = measure again), so a width change
+// (each step of dragging the list's edge) only compares numbers. Measuring
+// lays out every row, thousands with monitors under each of their parents.
+let beatsNeed = null;
 function fitBeats() {
   const tree = $('#tree');
-  if (!tree?.clientWidth) return;
-  // Measuring lays out every row, up to four times, and the poll redraws the
-  // list every few seconds; so only measure when something that sets the
-  // rows' widths changed (names, depth, what's in a row, the list's width).
-  const rows = [...tree.querySelectorAll('.row')].map((r) => {
-    const main = r.querySelector('.row-main');
-    return `${r.style.getPropertyValue('--depth')}:${main?.textContent}:${main?.getElementsByTagName('*').length}`;
-  });
-  const key = [tree.clientWidth, ui.editMode, ...rows].join('|');
-  if (key === beatsFitted && tree.dataset.beats) return;
-  beatsFitted = key;
-  for (const step of BEAT_STEPS) {
-    tree.dataset.beats = step;
-    if (tree.scrollWidth <= tree.clientWidth) return;
-  }
+  const width = tree?.clientWidth;
+  if (!width) return;
+  beatsNeed ??= measureBeats(tree);
+  if (!beatsNeed) return;
+  const room = width - beatsNeed.base; // for the heartbeats (and the %)
+  const fit = (w) => Math.min(BEATS.slots, Math.floor((w + BEATS.gap) / (BEATS.beat + BEATS.gap)));
+  // Past the full bar, the % opens up beside it a pixel at a time: anchored
+  // right and clipped on the left, it slides out from behind the bar as the
+  // bar moves over, fading in.
+  const pctRoom = beatsNeed.full - BEATS.w;
+  const reveal = Math.max(0, Math.min(pctRoom, Math.floor(room - BEATS.w)));
+  const w = Math.min(BEATS.w, Math.floor(room));
+  const mode = room >= BEATS.w ? 'full' : fit(w) >= BEATS.min ? 'bar' : 'dot';
+  const n = mode === 'dot' ? 0 : fit(w);
+  if (tree.dataset.beats !== mode) tree.dataset.beats = mode;
+  if (tree.dataset.n !== String(n)) tree.dataset.n = n;
+  const t = pctRoom ? reveal / pctRoom : 1;
+  tree.style.setProperty('--beats-w', `${w}px`);
+  tree.style.setProperty('--pct-w', `${reveal}px`);
+  tree.style.setProperty('--pct-o', (t * t * (3 - 2 * t)).toFixed(3)); // smoothstep
 }
+
+// Every row laid out at its natural width (.measuring turns off
+// content-visibility and the names' ellipsis), without heartbeats and with
+// the full bar and %.
+function measureBeats(tree) {
+  const root = tree.querySelector('.branch.root');
+  if (!root) return null;
+  const cs = getComputedStyle(tree);
+  const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+  const was = tree.dataset.beats;
+  // at their natural sizes, not as the last fit left them
+  const vars = ['--beats-w', '--pct-w', '--pct-o'].map((v) => [v, tree.style.getPropertyValue(v)]);
+  for (const [v] of vars) tree.style.removeProperty(v);
+  tree.classList.add('measuring');
+  const widest = (mode) => {
+    tree.dataset.beats = mode;
+    return Math.ceil(root.getBoundingClientRect().width + pad);
+  };
+  const base = widest('none');
+  const full = widest('full') - base;
+  tree.classList.remove('measuring');
+  for (const [v, value] of vars) if (value) tree.style.setProperty(v, value);
+  tree.dataset.beats = was ?? 'full';
+  return { base, full };
+}
+document.fonts?.ready.then(() => {
+  beatsNeed = null;
+  fitBeats();
+});
 
 function drawTreeTools() {
   renderTagFilter();
@@ -604,9 +658,15 @@ function tagDots(m) {
 function branch(m, parentId, path, depth) {
   const kids = children(m).filter((k) => !treeView || treeView.show.has(k.id));
   const open = !ui.collapsed.has(path);
-  return h('div', { class: 'node-wrap' },
+  const sub = kids.length && open ? kids.map((k) => branch(k, m.id, `${path}/${k.id}`, depth + 1)) : [];
+  const wrap = h('div', { class: sub.length ? 'node-wrap subtree' : 'node-wrap' },
     row(m, parentId, path, depth, kids.length > 0),
-    kids.length && open ? branchOf(m, kids.map((k) => branch(k, m.id, `${path}/${k.id}`, depth + 1))) : null);
+    sub.length ? branchOf(m, sub) : null);
+  // How many rows it holds: while off screen, a subtree is skipped as one
+  // box of that height (.subtree in style.css)
+  wrap.rows = 1 + sub.reduce((n, k) => n + k.rows, 0);
+  if (sub.length) wrap.style.setProperty('--rows', wrap.rows);
+  return wrap;
 }
 
 function branchOf(m, rows) {
@@ -682,17 +742,20 @@ function row(m, parentId, path, depth, hasKids) {
   // monitor's full page (or its All data), it opens that monitor's page.
   h('a', {
     class: 'row-main',
-    href: ['monitor', 'snmp'].includes(ui.route?.name) ? `#/monitor/${m.id}` : `#/?focus=${m.id}&info=${m.id}`,
+    href: rowHref(m.id),
     draggable: 'false',
     onclick: (e) => {
+      e.preventDefault();
       if (e.shiftKey || e.metaKey || e.ctrlKey) {
-        e.preventDefault();
         toggleSelected(m.id, parentId);
         return;
       }
+      // Decided now, not from the href: rows outlive a change of page.
+      if (ui.route?.name !== 'dashboard') {
+        location.hash = rowHref(m.id);
+        return;
+      }
       // Already on Flows: no re-route, so the diagram animates over.
-      if (ui.route?.name !== 'dashboard') return;
-      e.preventDefault();
       if (ui.popout === 'side') setPopout(null);
       setFocus(m.id, m.id);
     },
@@ -701,7 +764,7 @@ function row(m, parentId, path, depth, hasKids) {
     ui.anyIcons
       ? h('span', { class: `row-icon${m.icon ? '' : ' bare'}` }, iconEl(m.icon, 18), h('span', { class: `dot ${m.status}`, title: STATUS_LABEL[m.status] }))
       : h('span', { class: `dot ${m.status}`, title: STATUS_LABEL[m.status] }),
-    h('span', { class: 'row-name' }, m.name),
+    h('span', { class: 'row-name', title: m.name }, m.name),
     sevMark(m),
     tagDots(m),
     otherParents.length ? h('span', { class: 'also', title: `${parentId == null ? 'Under' : 'Also under'}: ${otherParents.join(', ')}` }, '⑂') : null),
@@ -862,6 +925,118 @@ function renderTreeSelect() {
     h('p', { class: 'muted small' }, ui.editMode ? 'Drag any of them to move them all.' : 'Shift-click to add or remove more.')));
 }
 
+async function bulkSet(ids, set, done) {
+  try {
+    await api('monitors/bulk', { method: 'POST', body: { ids, set } });
+    toast(done, 'success');
+    await refresh();
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function checkMany(list) {
+  toast(`Checking ${list.length === 1 ? list[0].name : `${list.length} monitors`}…`);
+  const results = await Promise.allSettled(list.map((m) => api(`monitors/${m.id}/check`, { method: 'POST' })));
+  const failed = results.filter((r) => r.status === 'rejected').length;
+  toast(failed ? `${failed} of ${list.length} checks couldn’t start` : `Checked ${list.length === 1 ? list[0].name : `${list.length} monitors`}`, failed ? 'error' : 'success');
+  refresh();
+}
+
+// Settings the bulk edit can change on every selected monitor (and, when
+// they're all one type, that type's own settings). Only the ones ticked
+// (ticked by editing them) are saved; the rest stay as each monitor has them.
+const BULK_FIELDS = [
+  { key: 'interval', label: 'Check every (s)', type: 'number' },
+  { key: 'retries', label: 'Retries before down', type: 'number' },
+  { key: 'retryInterval', label: 'Retry every (s)', type: 'number' },
+  { key: 'timeout', label: 'Timeout (s)', type: 'number' },
+  { key: 'resendInterval', label: 'Remind every N down checks (0 = alert once)', type: 'number' },
+  { key: 'parentMode', label: 'With several parents, blocked when', type: 'select', options: [{ value: 'all', label: 'any parent is down' }, { value: 'any', label: 'every parent is down' }] },
+  { key: 'active', label: 'Monitoring', type: 'select', options: [{ value: 'true', label: 'Running' }, { value: 'false', label: 'Paused' }] },
+];
+
+async function bulkEditDialog(sel) {
+  let rows;
+  try {
+    rows = await api('monitors/settings', { method: 'POST', body: { ids: sel.map((m) => m.id) } });
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  const types = new Set(rows.map((r) => r.type));
+  const type = types.size === 1 ? [...types][0] : null;
+  const typeFields = type ? (TYPE_FIELDS[type] ?? []) : [];
+  const set = {};
+  const config = {};
+  const mixed = new Map(); // settings that differ now: key -> label
+  const common = (get) => {
+    const vals = new Set(rows.map((r) => JSON.stringify(get(r) ?? null)));
+    return vals.size === 1 ? JSON.parse([...vals][0]) : undefined;
+  };
+  // one setting: a tick ("change this") and the field, ticked by editing it
+  const line = (f, current, target) => {
+    const tick = h('input', { type: 'checkbox', 'aria-label': `Change ${f.label}` });
+    const onChange = (v) => {
+      target[f.key] = f.key === 'active' ? v === 'true' : v;
+      tick.checked = true;
+    };
+    tick.onchange = () => {
+      if (!tick.checked) delete target[f.key];
+      else if (!(f.key in target)) target[f.key] = current ?? (f.type === 'checkbox' ? false : '');
+    };
+    const shown = { ...f, key: `bulk-${f.key}`, def: undefined, options: f.options?.map((o) => (typeof o === 'string' ? o : o.value)) };
+    const el = field(shown, current === undefined ? undefined : f.key === 'active' ? String(current) : current, onChange);
+    // a select's options with their labels, and "Mixed" when they differ
+    const select = el.querySelector?.('select');
+    if (select && f.options) {
+      fill(select, current === undefined ? h('option', { value: '', selected: true, disabled: true }, 'Mixed') : null,
+        f.options.map((o) => {
+          const value = typeof o === 'string' ? o : o.value;
+          return h('option', { value, selected: current !== undefined && String(current) === value }, typeof o === 'string' ? o : o.label);
+        }));
+    }
+    const input = el.querySelector?.('input:not([type=checkbox]), textarea');
+    if (input && current === undefined) {
+      input.value = '';
+      input.placeholder = 'Mixed';
+    }
+    if (current === undefined) mixed.set(target === set ? f.key : `config.${f.key}`, f.label);
+    return h('div', { class: 'bulk-line' }, tick, el);
+  };
+  const body = h('div', { class: 'bulk-edit' },
+    h('p', { class: 'muted small' }, `Tick a setting (or just change it) to set it on all ${rows.length}. Untouched settings stay as each monitor has them; “Mixed” means they differ now.`),
+    BULK_FIELDS.map((f) => line(f, common((r) => r[f.key]), set)),
+    typeFields.length ? [
+      h('h4', null, `${TYPE_LABEL[type]} settings`),
+      typeFields.map((f) => line(f, common((r) => r.config?.[f.key]), config)),
+    ] : h('p', { class: 'muted small' }, types.size > 1 ? 'They’re of different types, so only these general settings can be changed together.' : ''));
+  modal(`Edit ${rows.length === 1 ? sel[0].name : `${rows.length} monitors`}`, body, [{
+    label: 'Save',
+    onClick: async () => {
+      if (!Object.keys(set).length && !Object.keys(config).length) {
+        toast('Nothing to change: tick or edit a setting first');
+        return false;
+      }
+      // a ticked "Mixed" setting left empty would blank it everywhere
+      const empty = [...Object.entries(set), ...Object.entries(config).map(([k, v]) => [`config.${k}`, v])]
+        .find(([k, v]) => mixed.has(k) && (v === '' || v == null));
+      if (empty) {
+        toast(`Give “${mixed.get(empty[0])}” a value, or untick it`, 'error');
+        return false;
+      }
+      for (const f of BULK_FIELDS) if (f.type === 'number' && f.key in set) set[f.key] = Number(set[f.key]);
+      try {
+        const res = await api('monitors/bulk', { method: 'POST', body: { ids: rows.map((r) => r.id), set, config } });
+        toast(`Updated ${res.monitors === 1 ? sel[0].name : `${res.monitors} monitors`}`, 'success');
+        await refresh();
+      } catch (err) {
+        toast(err.message, 'error');
+        return false;
+      }
+    },
+  }]);
+}
+
 // ---- layout: list width and pop-out -------------------------------------------
 
 const SIDE_W = { min: 220, def: 380 };
@@ -870,7 +1045,9 @@ function setSideWidth(px, save = true) {
   const handle = $('#side-resize');
   const max = Math.max(SIDE_W.min, Math.min(900, Math.round(window.innerWidth * 0.6)));
   const w = Math.round(Math.min(max, Math.max(SIDE_W.min, px)));
-  document.documentElement.style.setProperty('--side-w', `${w}px`);
+  // On the grid itself, and not inherited (@property in style.css): set on
+  // the root it restyled every element on the page at each step of a drag.
+  $('.layout').style.setProperty('--side-w', `${w}px`);
   handle.setAttribute('aria-valuemin', SIDE_W.min);
   handle.setAttribute('aria-valuemax', max);
   handle.setAttribute('aria-valuenow', w);
@@ -1100,18 +1277,17 @@ async function renderDashboard(isUpdate = false) {
       h('div', { class: 'stat-row', id: 'dash-stats' }),
       h('section', { class: 'card falls' },
         h('div', { class: 'card-head' },
-          h('div', { class: 'falls-title' }, h('h2', null, 'Flows'), h('div', { id: 'flow-focus', class: 'flow-focus', 'aria-live': 'polite' })),
+          // title and legend wrap as they need to; Select and the pop-out
+          // button stay in the top right corner
+          h('div', { class: 'falls-head-main' },
+            h('div', { class: 'falls-title' }, h('h2', null, 'Flows'), h('div', { id: 'flow-focus', class: 'flow-focus', 'aria-live': 'polite' })),
+            h('div', { class: 'falls-tools' },
+              h('div', { class: 'legend' },
+                h('span', { class: 'key flow' }, 'Flowing'),
+                h('span', { class: 'key dry' }, 'Dry — source down'),
+                h('span', { class: 'key still' }, 'Still — blocked/paused')))),
           h('div', { id: 'flow-filter-pop', class: 'expr-pop', role: 'group', 'aria-label': 'Tag filter', hidden: true }),
-          h('div', { class: 'falls-tools' },
-            h('div', { class: 'legend' },
-              h('span', { class: 'key flow' }, 'Flowing'),
-              h('span', { class: 'key dry' }, 'Dry — source down'),
-              h('span', { class: 'key still' }, 'Still — blocked/paused')),
-            h('button', {
-              id: 'falls-pop',
-              class: 'btn small pop-btn',
-              onclick: () => setPopout(ui.popout === 'falls' ? null : 'falls'),
-            }),
+          h('div', { class: 'falls-corner' },
             h('button', {
               id: 'select-toggle',
               class: 'btn small admin-only',
@@ -1121,7 +1297,12 @@ async function renderDashboard(isUpdate = false) {
                 if (!ui.selectMode) ui.selected.clear();
                 renderDashboard(true);
               },
-            }, 'Select'))),
+            }, 'Select'),
+            h('button', {
+              id: 'falls-pop',
+              class: 'btn small pop-btn',
+              onclick: () => setPopout(ui.popout === 'falls' ? null : 'falls'),
+            }))),
         h('div', { id: 'falls-body', class: 'falls-body' },
           h('div', { class: 'falls-diagram' }, flowBox, h('div', { id: 'flow-empty' })),
           h('aside', { id: 'flow-info', class: 'flow-info', 'aria-label': 'Monitor details', hidden: true })),
@@ -2055,6 +2236,16 @@ const SETTINGS = [
 const settingsHref = (id) => (id === 'general' ? '#/settings' : `#/settings/${id}`);
 const settingsIcon = (d) => svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }, svg('path', { d }));
 
+// Phones: the sections as tabs (the left column is the monitor list's), and
+// Actions, which has no place of its own in the tab bar.
+function settingsTabs(curId) {
+  const sections = SETTINGS.filter((s) => session.admin || !s.admin);
+  const tab = (id, href, label) => h('a', { class: id === curId ? 'on' : null, href, 'aria-current': id === curId ? 'page' : null }, label);
+  return h('nav', { class: 'settings-tabs', 'aria-label': 'Settings sections' },
+    sections.map((s) => tab(s.id, settingsHref(s.id), s.label)),
+    session.admin && tab('actions', '#/actions', 'Actions'));
+}
+
 async function renderSettings(section) {
   const sections = SETTINGS.filter((s) => session.admin || !s.admin);
   const cur = sections.find((s) => s.id === section) ?? sections[0];
@@ -2062,11 +2253,7 @@ async function renderSettings(section) {
     settingsIcon(s.icon),
     h('span', { class: 'settings-link-text' }, h('span', null, s.label), h('span', { class: 'settings-link-note' }, s.note)))));
   const body = h('div', { class: 'settings-body' });
-  fill($('#main'), h('div', { class: 'settings-page' },
-    // phones: the sections as tabs (the left column is the monitor list's)
-    h('nav', { class: 'settings-tabs', 'aria-label': 'Settings sections' },
-      sections.map((s) => h('a', { class: s === cur ? 'on' : null, href: settingsHref(s.id), 'aria-current': s === cur ? 'page' : null }, s.label))),
-    body));
+  fill($('#main'), h('div', { class: 'settings-page' }, settingsTabs(cur.id), body));
   $('.settings-tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
   await cur.render(body);
 }
@@ -2235,6 +2422,7 @@ function parseRoute() {
   if (parts[0] === 'monitor') return { name: 'monitor', id: Number(parts[1]) };
   if (parts[0] === 'add') return { name: 'add', parent: params.get('parent') ? Number(params.get('parent')) : null };
   if (parts[0] === 'alerts') return { name: 'alerts' };
+  if (parts[0] === 'actions') return { name: 'actions' };
   if (parts[0] === 'settings') return { name: 'settings', section: parts[1] || 'general' };
   const num = (k) => (params.get(k) ? Number(params.get(k)) : null);
   return { name: 'dashboard', focus: params.get('focus') === SOURCE ? SOURCE : num('focus'), info: num('info') };
@@ -2257,15 +2445,16 @@ async function route() {
   document.body.classList.toggle('on-settings', r.name === 'settings');
   document.body.classList.toggle('on-falls', r.name === 'dashboard');
   for (const t of document.querySelectorAll('.tabbar [data-route]')) {
-    if (t.dataset.route === r.name) t.setAttribute('aria-current', 'page');
+    if (t.dataset.route === (r.name === 'actions' ? 'settings' : r.name)) t.setAttribute('aria-current', 'page');
     else t.removeAttribute('aria-current');
   }
-  renderTree();
-  window.scrollTo({ top: 0 });
+  // before the list, which highlights the monitor whose details are open
   if (r.name === 'dashboard') {
     ui.focus = r.focus;
     ui.info = r.info;
   }
+  renderTree();
+  window.scrollTo({ top: 0 });
   try {
     if (r.name === 'dashboard') await renderDashboard();
     else if (r.name === 'monitor') await renderDetail(r.id);
@@ -2274,6 +2463,11 @@ async function route() {
     else if (r.name === 'edit') await renderMonitorForm($('#main'), { state, id: r.id, navigate: go });
     else if (r.name === 'add') await renderMonitorForm($('#main'), { state, presetParent: r.parent, navigate: go });
     else if (r.name === 'alerts') await renderAlerts();
+    else if (r.name === 'actions' && !session.admin) fill($('#main'), h('div', { class: 'card' }, h('p', null, 'Only an admin can see and undo changes.')));
+    else if (r.name === 'actions') {
+      await renderActions($('#main'), { state, tabs: settingsTabs('actions'), afterChange: refresh });
+      $('.settings-tabs .on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    }
     else if (r.name === 'settings') await renderSettings(r.section);
   } catch (err) {
     fill($('#main'), h('div', { class: 'card' }, h('p', null, `Something went wrong: ${err.message}`)));

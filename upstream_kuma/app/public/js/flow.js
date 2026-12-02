@@ -27,6 +27,8 @@ const MAP_H = { min: 200, max: 4000 }; // dragged heights
 // Zoomed out below `details`, the small text, tags, foam and ripples are left
 // out (names stay). The water keeps flowing at every zoom.
 const LOD = { details: 0.3, layer: 0.5 };
+// ms: how long a drag of the list's edge pauses before the map re-fits (see the ResizeObserver)
+const RESIZE_SETTLE = 150;
 // Phones and tablets: below LOD.layer zoom the diagram's SVGs are made small
 // instead of scaled down (see #show). Safari draws a layer at the screen's
 // resolution whatever its scale, so a full-size diagram scaled down, all of it
@@ -688,10 +690,25 @@ export class FlowView {
       if (container.clientWidth === this.width && H === this.height) return;
       this.width = container.clientWidth;
       this.height = H;
-      if (!this.svgEl) return;
-      if (this.view.auto) return this.#fit(false);
-      if (this.expanded) this.view.h = H;
-      this.#apply(false);
+      // While the monitor list's edge is dragged (body.resizing), the map
+      // re-fits only once the drag pauses: re-fitting and culling thousands
+      // of nodes at every step made the drag stutter. Meanwhile it just shows
+      // more or less of itself. Any other resize (the details panel opening)
+      // re-fits at once: deferring it showed the old view, half-culled.
+      clearTimeout(this.resizeTimer);
+      const settle = () => {
+        if (!this.svgEl) return;
+        if (this.view.auto) this.#fit(false);
+        else {
+          if (this.expanded) this.view.h = this.height;
+          this.#apply(false);
+        }
+        this.#redrawNow();
+      };
+      if (document.body.classList.contains('resizing')) {
+        this.resizeTimer = setTimeout(settle, RESIZE_SETTLE);
+        this.#redrawNow();
+      } else settle();
     });
     this.resizer.observe(container);
     // Everything that moves is drawn on this canvas (#drawWater), over the
@@ -1544,6 +1561,13 @@ export class FlowView {
     }
     const labels = [...this.nodeEls.values()].filter((n) => n.label && !n.off).map((n) => n.label);
     this.drawn = { ripples, pulses, holes, labels };
+  }
+
+  // The canvases are stretched to the map by CSS until they're redrawn at its
+  // new size; on a resize, redraw before the frame is painted (the next
+  // animation frame is too late: one frame of stretched ripples and outlines).
+  #redrawNow() {
+    if (this.inView && this.canvas?.isConnected) this.#drawWater(reducedMotion() ? 0 : performance.now());
   }
 
   // Sizes a canvas to the map; true when it changed.
