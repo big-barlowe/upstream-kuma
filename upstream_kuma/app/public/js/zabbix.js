@@ -569,7 +569,7 @@ export function zabbixServerForm(s, { first = false, onSaved, onCancel }) {
 // import; reload() asks Zabbix again.
 export function zabbixHostPicker(box, { state, navigate, server: sv, changed }) {
   const addBox = box;
-  let picker = { server: sv.id, data: null, error: null, loading: false, q: '', group: '', hideAdded: true, picked: new Set(), parent: 'auto', groupTags: true, interval: 60 };
+  let picker = { server: sv.id, data: null, error: null, loading: false, q: '', group: '', hideAdded: true, picked: new Set(), parent: '', groupTags: true, interval: 60 };
   const load = changed;
 
   async function loadHosts() {
@@ -619,12 +619,10 @@ export function zabbixHostPicker(box, { state, navigate, server: sv, changed }) 
           h('td', null, h('span', { class: 'snmp-inline' }, h('span', { class: `dot ${AVAIL_DOT[x.available]}` }), AVAIL_LABEL[x.available])));
       })))) : h('p', { class: 'muted' }, data.hosts.length ? 'No host matches.' : 'This token sees no hosts.'));
 
-    // Under what: the server's own monitor (made now if there is none), or any monitor.
+    // Under what: nothing, or any monitor but the server's own (which
+    // supplies them instead; it's made now if there is none).
     const serverMon = data.serverMonitors[0];
-    const parentChoices = [
-      { value: 'auto', label: serverMon ? `${state.byId.get(serverMon)?.name ?? sv.name} (the server's monitor)` : `A new monitor for ${sv.name} itself (recommended)` },
-      { value: '', label: 'Nothing: top level' },
-    ];
+    const parentChoices = [{ value: '', label: 'Nothing: top level' }];
     const others = state.monitors.filter((mm) => mm.id !== serverMon).sort((a, b) => a.name.localeCompare(b.name));
     const paintFoot = () => {
       const n = picker.picked.size;
@@ -634,7 +632,7 @@ export function zabbixHostPicker(box, { state, navigate, server: sv, changed }) 
           h('select', { id: 'zbx-parent', onchange: (e) => { picker.parent = e.target.value; } },
             parentChoices.map((o) => h('option', { value: o.value, selected: picker.parent === o.value }, o.label)),
             others.length ? h('optgroup', { label: 'Another monitor' }, others.map((mm) => h('option', { value: String(mm.id), selected: picker.parent === String(mm.id) }, mm.name))) : null),
-          h('small', null, 'With the server’s monitor above them, a Zabbix outage blocks them instead of sending an alert for every host. You can move them anywhere afterwards.')),
+          h('small', null, `${serverMon ? `${state.byId.get(serverMon)?.name ?? sv.name}, the server’s own monitor,` : `A monitor for ${sv.name} itself (made now)`} supplies them: if Zabbix goes down, they show as Source down and its alert lists them, without blocking what you put under them. Put them under what they depend on, or move them there afterwards.`)),
         h('p', { class: 'muted small' }, downText(sv.down), ' This is ', sv.name, '’s rule for all its hosts; change it with Edit on the server above.'),
         h('div', { class: 'zbx-add-row' },
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: picker.groupTags, onchange: (e) => { picker.groupTags = e.target.checked; } }), h('span', null, 'Tag them with their host groups')),
@@ -654,7 +652,7 @@ export function zabbixHostPicker(box, { state, navigate, server: sv, changed }) 
                   body: {
                     server: sv.id,
                     hostIds: [...picker.picked],
-                    parentId: picker.parent === 'auto' ? (serverMon ?? 'new') : picker.parent === '' ? null : Number(picker.parent),
+                    parentId: picker.parent === '' ? null : Number(picker.parent),
                     groupTags: picker.groupTags,
                     interval: picker.interval,
                   },

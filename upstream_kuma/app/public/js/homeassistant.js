@@ -72,7 +72,7 @@ const SHOWN_MAX = 300; // rows drawn at once; search for the rest
 // its entities to add as monitors. `changed()` reloads the page after an
 // import; reload() asks Home Assistant again.
 export function haEntityPicker(box, { state, navigate, server: sv, changed }) {
-  let p = { data: null, error: null, loading: false, q: '', domain: '', hideAdded: true, picked: new Set(), parent: 'auto', interval: 60 };
+  let p = { data: null, error: null, loading: false, q: '', domain: '', hideAdded: true, picked: new Set(), parent: '', interval: 60 };
 
   async function reload() {
     p.loading = true;
@@ -126,10 +126,7 @@ export function haEntityPicker(box, { state, navigate, server: sv, changed }) {
     ] : h('p', { class: 'muted' }, data.entities.length ? 'No entity matches.' : 'This token sees no entities.'));
 
     const serverMon = data.serverMonitors[0];
-    const parentChoices = [
-      { value: 'auto', label: serverMon ? `${state.byId.get(serverMon)?.name ?? sv.name} (Home Assistant’s monitor)` : `A new monitor for ${sv.name} itself (recommended)` },
-      { value: '', label: 'Nothing: top level' },
-    ];
+    const parentChoices = [{ value: '', label: 'Nothing: top level' }];
     const others = state.monitors.filter((m) => m.id !== serverMon).sort((a, b) => a.name.localeCompare(b.name));
     const paintFoot = () => {
       const n = p.picked.size;
@@ -139,7 +136,7 @@ export function haEntityPicker(box, { state, navigate, server: sv, changed }) {
           h('select', { id: 'ha-parent', onchange: (e) => { p.parent = e.target.value; } },
             parentChoices.map((o) => h('option', { value: o.value, selected: p.parent === o.value }, o.label)),
             others.length ? h('optgroup', { label: 'Another monitor' }, others.map((m) => h('option', { value: String(m.id), selected: p.parent === String(m.id) }, m.name))) : null),
-          h('small', null, 'With Home Assistant’s monitor above them, Home Assistant going down blocks them instead of sending an alert for every entity. You can move them anywhere afterwards.')),
+          h('small', null, `${serverMon ? `${state.byId.get(serverMon)?.name ?? sv.name}, Home Assistant’s own monitor,` : `A monitor for ${sv.name} itself (made now)`} supplies them: if Home Assistant goes down, they show as Source down and its alert lists them, without blocking what you put under them.`)),
         h('div', { class: 'zbx-add-row' },
           h('label', { class: 'check' }, h('span', null, 'Read every'),
             h('input', { type: 'number', class: 'reading-num', min: 10, value: p.interval, 'aria-label': 'Check interval in seconds', oninput: (e) => { p.interval = Number(e.target.value) || 60; } }),
@@ -158,7 +155,7 @@ export function haEntityPicker(box, { state, navigate, server: sv, changed }) {
                   body: {
                     server: sv.id,
                     entityIds: [...p.picked],
-                    parentId: p.parent === 'auto' ? (serverMon ?? 'new') : p.parent === '' ? null : Number(p.parent),
+                    parentId: p.parent === '' ? null : Number(p.parent),
                     interval: p.interval,
                   },
                 });

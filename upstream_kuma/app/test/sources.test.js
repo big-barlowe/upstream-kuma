@@ -113,7 +113,7 @@ test('Home Assistant: several, tested before they are saved, the token stays her
   assert.deepEqual((await call('DELETE', `/api/homeassistant/servers/${b.id}`)).servers.map((x) => x.name), ['Home']);
 }));
 
-test('Home Assistant entities: listed, and added under a monitor for Home Assistant itself', () => withEnv(null, async () => {
+test('Home Assistant entities: listed, and added, supplied by a monitor for Home Assistant itself', () => withEnv(null, async () => {
   const { call, store } = setup();
   const { id: sid } = await call('POST', '/api/homeassistant/servers', { name: 'Home', url: URL_, token: TOKEN });
   let r = await call('GET', `/api/homeassistant/servers/${sid}/entities`);
@@ -121,16 +121,17 @@ test('Home Assistant entities: listed, and added under a monitor for Home Assist
   assert.deepEqual(r.domains, ['light', 'sensor', 'sun']);
   const res = await call('POST', '/api/homeassistant/import', { server: sid, entityIds: ['sensor.door', 'light.desk'], parentId: 'new', interval: 120 });
   assert.equal(res.created.length, 2);
-  const parent = store.getMonitor(res.parentId);
+  const parent = store.getMonitor(res.sourceId);
   assert.deepEqual([parent.name, parent.type, parent.config], ['Home', 'ha_entity', { server: sid }]);
+  assert.equal(res.parentId, null, 'supplied by it, not under it');
   const door = store.listMonitors().find((m) => m.name === 'Front door');
   assert.deepEqual([door.config, door.interval], [{ server: sid, entityId: 'sensor.door' }, 120]);
-  assert.match((await call('GET', '/api/actions')).actions[0].summary, /^Added 2 Home Assistant entities from Home under/);
+  assert.match((await call('GET', '/api/actions')).actions[0].summary, /^Added 2 Home Assistant entities from Home$/);
   // shown already: listed with their monitors, and skipped
   r = await call('GET', `/api/homeassistant/servers/${sid}/entities`);
-  assert.deepEqual(r.serverMonitors, [res.parentId]);
+  assert.deepEqual(r.serverMonitors, [res.sourceId]);
   assert.equal(r.entities.find((e) => e.id === 'sensor.door').monitorIds.length, 1);
-  const again = await call('POST', '/api/homeassistant/import', { server: sid, entityIds: ['sensor.door'], parentId: res.parentId });
+  const again = await call('POST', '/api/homeassistant/import', { server: sid, entityIds: ['sensor.door'] });
   assert.deepEqual(again.skipped, ['Front door']);
 }));
 

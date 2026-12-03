@@ -2,7 +2,7 @@ import { Graph } from './graph.js';
 import { DOWN, UP, PENDING, BLOCKED, PAUSED, STATUS_NAMES } from './status.js';
 import { log } from './config.js';
 import { matchRules, SEVERITIES } from '../public/js/rules.js';
-import { evaluate, inScope, probeOids, READABLE } from './problems.js';
+import { evaluate, inScope, probeOids, readable } from './problems.js';
 import { zabbixHub } from './zabbix.js';
 import { haLookup } from './checkers/homeassistant.js';
 import { resourceValues, RESOURCE_EVERY } from './resources.js';
@@ -12,6 +12,7 @@ const BEAT_BUFFER = 60;
 // When a child fails we re-probe its parents, unless they were checked
 // very recently (keeps a burst of child failures from hammering the parent).
 const PROBE_FRESHNESS_MS = 5000;
+const SUPPLIER_FRESHNESS_MS = 1000;
 const HOUR = 3600000;
 const PRUNE_BATCH = 5000;
 const UNREACHABLE_TYPES = new Set(['ping', 'tcp', 'dns']);
@@ -22,6 +23,30 @@ export function sourceServer(m) {
   if (m.type === 'zabbix' && !m.config?.hostId && !m.config?.host) return 'zabbix';
   if (m.type === 'ha_entity' && !m.config?.entityId) return 'homeassistant';
   return null;
+}
+
+// Which source monitor supplies each monitor (a Zabbix host its Zabbix
+// server's, a Home Assistant entity its instance's): the first active one
+// for the same server. → Map(monitor id → source monitor id). It isn't an
+// edge: when the source is down, what it supplies can't be read ("Source
+// down") but doesn't block what's under it.
+export function supplierMap(monitors) {
+  const serverOf = (m) => {
+    if (m.type === 'zabbix') return `zabbix:${zabbixHub()?.find(m.config?.server)?.id ?? m.config?.server ?? ''}`;
+    if (m.type === 'ha_entity') return `homeassistant:${haLookup(m.config?.server)?.id ?? m.config?.server ?? ''}`;
+    return null;
+  };
+  const sources = new Map();
+  for (const m of [...monitors].sort((a, b) => Number(b.active) - Number(a.active) || a.id - b.id)) {
+    if (sourceServer(m) && !sources.has(serverOf(m))) sources.set(serverOf(m), m.id);
+  }
+  const out = new Map();
+  for (const m of monitors) {
+    if (sourceServer(m) || (m.type !== 'zabbix' && m.type !== 'ha_entity')) continue;
+    const src = sources.get(serverOf(m));
+    if (src != null) out.set(m.id, src);
+  }
+  return out;
 }
 
 export function describeTarget(m) {
@@ -77,6 +102,8 @@ export class Engine {
     this.schedule = schedule;
     this.cancel = cancel;
     this.monitors = new Map();
+    this.supplier = new Map(); // monitor id -> the source monitor that supplies it (supplierMap)
+    this.supplies = new Map(); // source monitor id -> the monitors it supplies
     this.runtime = new Map();
     this.graph = new Graph([], []);
     this.version = 1;
@@ -184,6 +211,18 @@ export class Engine {
     if (!this.pstate) this.pstate = new Map(this.store.listProblemState().map((x) => [`${x.problemId}:${x.monitorId}`, { ...x, hits: 0 }]));
     for (const [key, x] of this.pstate) if (!fresh.has(x.monitorId)) this.pstate.delete(key);
     this.graph = new Graph(list.map((m) => m.id), this.store.listEdges());
+    this.supplier = supplierMap(list);
+    this.supplies = new Map();
+    for (const [id, src] of this.supplier) this.supplies.set(src, [...(this.supplies.get(src) ?? []), id]);
+    // loaded blocked while its source is down: that's why (it isn't kept)
+    for (const id of added) {
+      const rt = this.runtime.get(id);
+      if (rt.status === BLOCKED && this.#supplierDown(id) && this.gateOpen(id)) {
+        rt.unsupplied = true;
+        // its down alert still unanswered: found down again later is the same outage
+        if (this.store.openEpisode(id)) rt.quietDown = true;
+      }
+    }
     for (const m of list) if (!m.active || m.type === 'group') this.cancel(this.runtime.get(m.id).timer);
     this.version++;
     for (const id of changed) this.#track(this.refresh(id));
@@ -221,7 +260,11 @@ export class Engine {
     const m = this.monitors.get(id);
     if (!m) return 'up';
     if (this.#isPassThrough(m)) return this.gateState(id);
-    const s = this.runtime.get(id).status;
+    const rt = this.runtime.get(id);
+    const s = rt.status;
+    // its source is down: it can't be read, which says nothing about what's
+    // under it, so it's transparent like a group
+    if (s === BLOCKED && rt.unsupplied) return this.gateState(id);
     if (s === DOWN || s === BLOCKED) return 'down';
     if (s === PENDING) return 'pending';
     return 'up';
@@ -267,6 +310,10 @@ export class Engine {
         continue;
       }
       const rt = this.runtime.get(p);
+      if (rt.unsupplied) {
+        this.#probeTargets(p, out);
+        continue;
+      }
       if (rt.status === DOWN || rt.status === BLOCKED) continue;
       if (this.now() - Math.max(rt.lastCheck, rt.lastProbe) < PROBE_FRESHNESS_MS) continue;
       out.add(p);
@@ -281,6 +328,63 @@ export class Engine {
     for (const p of targets) this.runtime.get(p).lastProbe = this.now();
     await Promise.all(targets.map((p) => this.check(p, { urgent: true })));
     return this.gateState(id);
+  }
+
+  // ---- sources ------------------------------------------------------------
+
+  // Whether the source that supplies `id` is down (or blocked): then it
+  // can't be read. A paused source doesn't count.
+  #supplierDown(id) {
+    const src = this.supplier?.get(id);
+    const sm = src == null ? null : this.monitors.get(src);
+    if (!sm || !sm.active) return false;
+    const s = this.runtime.get(src)?.status;
+    return s === DOWN || s === BLOCKED;
+  }
+
+  // Before calling a supplied monitor down, re-check its source: its failing
+  // is the likeliest reason (Zabbix's API stopped answering), so even a
+  // source checked a moment ago is asked again (at most once a second, which
+  // the hosts failing together share). → 'down' | 'pending' | 'up'.
+  async #verifySupplier(id) {
+    const src = this.supplier?.get(id);
+    const rt = src == null ? null : this.runtime.get(src);
+    if (!rt || !this.monitors.get(src)?.active) return 'up';
+    if (rt.status !== DOWN && rt.status !== BLOCKED && this.now() - Math.max(rt.lastCheck, rt.lastProbe) >= SUPPLIER_FRESHNESS_MS) {
+      rt.lastProbe = this.now();
+      await this.check(src, { urgent: true });
+    }
+    if (this.#supplierDown(id)) return 'down';
+    return rt.status === PENDING ? 'pending' : 'up';
+  }
+
+  // `id` can't be read because its source is down: Source down (BLOCKED,
+  // flagged), no alert of its own (the source's lists it), and what's under
+  // it is checked as usual (it may have been blocked by this one being down).
+  #setUnsupplied(id) {
+    const m = this.monitors.get(id);
+    const rt = this.runtime.get(id);
+    const src = this.monitors.get(this.supplier.get(id));
+    if (!m || !rt || !src) return;
+    const was = rt.status === BLOCKED && rt.unsupplied;
+    // down (and alerted) before: found down again once the source is back,
+    // that's the same outage, not a new alert
+    if (rt.status === DOWN) rt.quietDown = true;
+    rt.retries = 0;
+    rt.downSince = null;
+    this.#record(m, BLOCKED, { msg: `Source down: ${src.name} can’t be read` }, !was, { unsupplied: true });
+    if (!was) this.#cascade(id);
+  }
+
+  // The source `id` just went down or got blocked: what it supplies can't be
+  // read now (unless already blocked by its own upstream).
+  #unsupplyAll(id) {
+    for (const s of this.supplies?.get(id) ?? []) {
+      const m = this.monitors.get(s);
+      const rt = this.runtime.get(s);
+      if (!m?.active || !rt || rt.unsupplied || !this.gateOpen(s)) continue;
+      this.#setUnsupplied(s);
+    }
   }
 
   // ---- checking -----------------------------------------------------------
@@ -352,6 +456,10 @@ export class Engine {
         this.#setBlocked(id);
         return;
       }
+      if (this.#supplierDown(id)) {
+        this.#setUnsupplied(id);
+        return;
+      }
       let result;
       let watching;
       const release = m.type === 'push' ? () => {} : await this.#slot(m, rt, urgent);
@@ -361,6 +469,10 @@ export class Engine {
         if (!m || this.#isPassThrough(m)) return;
         if (!this.gateOpen(id)) {
           this.#setBlocked(id);
+          return;
+        }
+        if (this.#supplierDown(id)) {
+          this.#setUnsupplied(id);
           return;
         }
         watching = this.#watching(m);
@@ -375,9 +487,13 @@ export class Engine {
         this.store.setMonitorData(id, result.data, this.now());
         this.#keepResources(m, result.data);
       }
-      // A parent may have gone down while we were waiting on the network.
+      // A parent (or its source) may have gone down while we were waiting on the network.
       if (!this.gateOpen(id)) {
         this.#setBlocked(id);
+        return;
+      }
+      if (this.#supplierDown(id)) {
+        this.#setUnsupplied(id);
         return;
       }
       if (result.ok) {
@@ -424,9 +540,10 @@ export class Engine {
     rt.timer = this.schedule(() => this.check(id), delay * 1000 * (0.95 + 0.1 * this.jitter()));
   }
 
-  #record(m, status, result, important) {
+  #record(m, status, result, important, { unsupplied = false } = {}) {
     const rt = this.runtime.get(m.id);
     const time = this.now();
+    rt.unsupplied = status === BLOCKED && unsupplied;
     if (status !== rt.status || rt.since == null) rt.since = time;
     // the first real result after a resume goes in the events, after "Paused"
     if (rt.afterPause && status !== PENDING) {
@@ -448,6 +565,7 @@ export class Engine {
   #onUp(m, result) {
     const rt = this.runtime.get(m.id);
     const prev = rt.status;
+    rt.quietDown = false;
     rt.retries = 0;
     rt.downBeats = 0;
     this.#record(m, UP, result, prev !== UP);
@@ -460,7 +578,11 @@ export class Engine {
       rt.downSince = null;
       this.#track(this.#sendRecovery(m, since ? this.now() - since : 0));
     }
-    if (prev === DOWN || prev === BLOCKED || prev === null) this.#cascade(m.id);
+    if (prev === DOWN || prev === BLOCKED || prev === null) {
+      this.#cascade(m.id);
+      // a source back: read what it supplies again now
+      for (const s of this.supplies?.get(m.id) ?? []) if (this.runtime.get(s)?.unsupplied) this.#track(this.check(s));
+    }
   }
 
   // A monitor just came back: check the next level down now rather than
@@ -499,6 +621,16 @@ export class Engine {
         this.#record(m, PENDING, { msg: `${result.msg} (waiting on upstream)` }, false);
         return;
       }
+      // its source may be what failed (Zabbix's API, Home Assistant)
+      const supply = await this.#verifySupplier(m.id);
+      if (supply === 'down') {
+        this.#setUnsupplied(m.id);
+        return;
+      }
+      if (supply === 'pending') {
+        this.#record(m, PENDING, { msg: `${result.msg} (waiting on its source)` }, false);
+        return;
+      }
     }
 
     if (rt.status === DOWN) {
@@ -515,6 +647,14 @@ export class Engine {
     rt.downSince = this.now();
     this.#record(m, DOWN, result, true);
     this.#blockDescendants(m.id);
+    this.#unsupplyAll(m.id);
+    if (rt.quietDown) {
+      // still down from before its source went: its first alert stands (and
+      // its recovery answers that one)
+      rt.quietDown = false;
+      rt.downSince = this.store.openEpisode(m.id)?.since ?? rt.downSince;
+      return;
+    }
     this.#track(this.#sendDown(m, result, this.#affectedBy(m.id), false));
   }
 
@@ -528,6 +668,7 @@ export class Engine {
     rt.downSince = null;
     this.#record(m, BLOCKED, { msg: causes.length ? `Upstream down: ${causes.join(', ')}` : 'Upstream down' }, !wasBlocked);
     if (!wasBlocked) this.#blockDescendants(id);
+    this.#unsupplyAll(id);
   }
 
   // Mark everything downstream whose gate is now closed as BLOCKED, without
@@ -544,17 +685,30 @@ export class Engine {
       rt.retries = 0;
       rt.downSince = null;
       this.#record(m, BLOCKED, { msg: `Upstream down: ${causes.join(', ') || 'unknown'}` }, true);
+      this.#unsupplyAll(d);
     }
   }
 
-  // Downstream monitors that are cut off by `id` being down.
+  // Downstream monitors that are cut off by `id` being down, then what it
+  // supplies (a source) that can't be read now.
   #affectedBy(id) {
-    return this.graph
+    const tree = this.graph
       .subtree(id, (d) => {
         const m = this.monitors.get(d);
         return m && m.active && !this.gateOpen(d);
       }, (d) => this.monitors.get(d)?.name ?? '')
       .map(({ id: d, depth }) => ({ id: d, name: this.monitors.get(d).name, depth }));
+    // a source down or blocked by this: what it supplies, under it
+    const listed = new Set(tree.map((x) => x.id));
+    const out = [];
+    for (const x of [{ id, depth: 0 }, ...tree]) {
+      out.push(x);
+      for (const s of (this.supplies?.get(x.id) ?? []).filter((c) => !listed.has(c) && this.runtime.get(c)?.unsupplied).sort((a, b) => this.monitors.get(a).name.localeCompare(this.monitors.get(b).name))) {
+        listed.add(s);
+        out.push({ id: s, name: this.monitors.get(s).name, depth: x.depth + 1 });
+      }
+    }
+    return out.slice(1);
   }
 
   // ---- value problems -----------------------------------------------------
@@ -562,7 +716,7 @@ export class Engine {
   // The value problems that watch `m`: by its tags, and only SNMP and
   // Zabbix monitors can be read.
   #watching(m) {
-    if (!READABLE.has(m.type)) return [];
+    if (!readable(m)) return [];
     const problems = this.store.listProblems().filter((p) => p.kind === 'value');
     if (!problems.length) return [];
     const tags = this.store.listTags();
@@ -926,6 +1080,9 @@ export class Engine {
         // a source's monitor for itself (Zabbix without a host, Home Assistant
         // without an entity): Flows draws it as that source's blob
         ...(sourceServer(m) ? { sourceServer: sourceServer(m) } : {}),
+        // the source monitor that supplies it, and whether that being down is why it's blocked
+        ...(this.supplier.has(m.id) ? { suppliedBy: this.supplier.get(m.id) } : {}),
+        ...(rt.unsupplied ? { unsupplied: true } : {}),
         parents: this.graph.parentsOf(m.id),
         children: this.graph.childrenOf(m.id),
         status: this.displayStatus(m.id, memo),

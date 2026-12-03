@@ -10,9 +10,10 @@ import { DISPLAY_KEYS, snmpBrowse } from './checkers/snmp.js';
 import { isOid } from './snmp.js';
 import { buildLibrary, mibLibrary, parseMib, setMibLibrary, splitModules } from './mib.js';
 import { parseTagExpr, renameInExpr } from '../public/js/filter.js';
-import { normalizeValueProblem, inScope, READABLE, SEVERITIES } from './problems.js';
+import { normalizeValueProblem, inScope, readable, SEVERITIES } from './problems.js';
 import { ZabbixHub, setZabbixHub, newServerId, apiUrl, normalizeDown, DOWN_DEFAULT } from './zabbix.js';
 import { RESOURCE_EVERY } from './resources.js';
+import { supplierMap } from './engine.js';
 import { normalizeCurve, MAX_DAYS } from '../public/js/retention.js';
 import { haBase, haLookup, haRequest, haServers, haTest, newHaId, setHaServers } from './checkers/homeassistant.js';
 import { ACTION_DAYS, attachBlobs, captureState, describeChanges, diffStates, fieldLabel, keepBlobs, keysOf, ref, summaryParts, summaryText, undoChanges } from './actions.js';
@@ -159,6 +160,13 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     if (new Graph(ids, edges).hasCycle()) {
       throw new HttpError(400, 'That would create a loop: a monitor cannot be upstream of itself');
     }
+    // a source supplies its monitors without being their parent
+    const supplier = supplierMap(store.listMonitors());
+    const own = [...(parentIds ?? []).map((p) => [id, p]), ...(childIds ?? []).map((c) => [c, id])].find(([c, p]) => supplier.get(c) === p);
+    if (own) {
+      const [c, p] = own.map((x) => store.getMonitor(x).name);
+      throw new HttpError(400, `${p} supplies ${c} already, so it can’t be its parent too. When ${p} is down, ${c} shows as Source down, without blocking what’s under it.`);
+    }
     if (parentIds) store.setParents(id, parentIds);
     if (childIds) store.setChildren(id, childIds);
   };
@@ -222,6 +230,25 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const nameOfMonitor = (id) => (id == null ? null : store.getMonitor(Number(id))?.name ?? `#${id}`);
   const monRef = (id) => ref('m', Number(id), nameOfMonitor(id));
+
+  // 0.29: a source supplies its monitors instead of being their parent.
+  // Imports used to put Zabbix hosts and Home Assistant entities under their
+  // source's monitor, so its going down blocked everything under them; once,
+  // take them out from under it (logged, so it can be undone).
+  if (!store.getSetting('suppliedUnnested', false)) {
+    const { result: unnested } = recordAction(null, () => {
+      const supplier = supplierMap(store.listMonitors());
+      const moved = [];
+      for (const e of store.listEdges()) {
+        if (supplier.get(e.childId) !== e.parentId) continue;
+        store.removeEdge(e.parentId, e.childId);
+        moved.push(e.childId);
+      }
+      return moved;
+    }, (moved) => ({ kind: 'move', summary: `Took ${count(moved.length, 'monitor')} out from under the source that supplies ${moved.length === 1 ? 'it' : 'them'} (Upstream Kuma 0.29)` }));
+    store.setSetting('suppliedUnnested', true);
+    if (unnested.length) engine.reload();
+  }
 
   // Public: the Docker healthcheck polls it.
   route('GET', '/api/info', () => ({ version: VERSION, addon: isAddon, directAccess: config.allowDirectAccess }), 'public');
@@ -889,7 +916,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       const tagged = p.config.tagExpr || p.config.tagIds.length;
       for (const m of engine.monitors.values()) {
         if (!m.active || m.type === 'group' || !inScope(p, tagMap.get(m.id) ?? [], tags)) continue;
-        if (READABLE.has(m.type)) watched.push(m.id);
+        if (readable(m)) watched.push(m.id);
         else if (tagged) notSnmp.push(m.id);
       }
       const known = new Map(state.filter((x) => x.problemId === p.id).map((x) => [x.monitorId, x]));
@@ -910,7 +937,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   const watchedBy = (p) => {
     const tags = store.listTags();
     const tagMap = store.monitorTagMap();
-    return store.listMonitors().filter((m) => READABLE.has(m.type) && inScope(p, tagMap.get(m.id) ?? [], tags)).map((m) => m.id);
+    return store.listMonitors().filter((m) => readable(m) && inScope(p, tagMap.get(m.id) ?? [], tags)).map((m) => m.id);
   };
 
   route('GET', '/api/problems', () => problemsWithCoverage());
@@ -927,12 +954,12 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const mine = store.monitorTagMap().get(m.id) ?? [];
     const state = new Map(engine.problemState().filter((x) => x.monitorId === m.id).map((x) => [x.problemId, x]));
     return store.listProblems()
-      .filter((p) => p.kind === 'value' && inScope(p, mine, tags) && (READABLE.has(m.type) || p.config.tagExpr || p.config.tagIds.length))
+      .filter((p) => p.kind === 'value' && inScope(p, mine, tags) && (readable(m) || p.config.tagExpr || p.config.tagIds.length))
       .map((p) => {
         const x = state.get(p.id);
         return {
           problem: { id: p.id, name: p.name, severity: p.severity, readings: p.config.readings, checks: p.config.checks },
-          state: !READABLE.has(m.type) ? 'notSnmp' : x?.state ?? 'waiting',
+          state: !readable(m) ? 'notSnmp' : x?.state ?? 'waiting',
           since: x?.since ?? null,
           value: x?.value ?? '',
           reading: x?.reading ?? null,
@@ -1057,7 +1084,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const idIn = (kind) => a.changes.filter((c) => c.key.startsWith(`${kind}:`)).map((c) => Number(c.key.split(':')[1]));
     for (const p of idIn('p')) if (!store.getProblem(p)) engine.forgetProblem(p);
     const monitors = idIn('m');
-    const snmp = idIn('p').length ? store.listMonitors().filter((m) => READABLE.has(m.type)).map((m) => m.id) : [];
+    const snmp = idIn('p').length ? store.listMonitors().filter((m) => readable(m)).map((m) => m.id) : [];
     engine.reload([...new Set([...monitors, ...snmp])].filter((m) => store.getMonitor(m)), { by: actor(who) });
     iconsChanged(null);
     return { ok: true, id, skipped: res.skipped };
@@ -1874,14 +1901,12 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     if (!entities.length) throw new HttpError(400, 'Pick at least one entity');
     const have = new Set(haMonitorsOf(sv.id).map((m) => m.config.entityId || ''));
     const common = { type: 'ha_entity', interval: body.interval, retries: body.retries };
-    if (body.parentId != null && body.parentId !== 'new') monitorOr404(body.parentId);
+    const parentId = body.parentId == null || body.parentId === '' || body.parentId === 'new' ? null : monitorOr404(body.parentId).id;
     const res = record(who, () => store.tx(() => {
-      let parentId = body.parentId == null || body.parentId === '' ? null : Number(body.parentId);
-      let parentNew = false;
-      if (body.parentId === 'new') {
-        parentId = store.createMonitor(normalizeMonitor({ ...common, name: sv.name, config: { server: sv.id } }));
-        parentNew = true;
-      }
+      // the instance's own monitor supplies them: made if there's none
+      let sourceId = haMonitorsOf(sv.id).find((m) => !m.config.entityId)?.id ?? null;
+      const sourceNew = sourceId == null;
+      if (sourceNew) sourceId = store.createMonitor(normalizeMonitor({ ...common, name: sv.name, config: { server: sv.id } }));
       const created = [];
       const skipped = [];
       for (const e of entities) {
@@ -1893,8 +1918,8 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
         if (parentId) store.setParents(id, [parentId]);
         created.push(id);
       }
-      engine.reload([...created, ...(parentNew ? [parentId] : [])]);
-      return { created, skipped, parentId, parentNew };
+      engine.reload([...created, ...(sourceNew ? [sourceId] : [])]);
+      return { created, skipped, parentId, sourceId, sourceNew };
     }), (r) => ({
       kind: 'monitor',
       summary: `Added ${count(r.created.length, 'Home Assistant entity', 'Home Assistant entities')} from ${sv.name}${r.parentId ? ` under ${monRef(r.parentId)}` : ''}`,
@@ -1947,8 +1972,9 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     };
   });
 
-  // Hosts become monitors: { server, hostIds, parentId (a monitor, 'new' =
-  // a new monitor for the server itself, or none), groupTags (tag each with
+  // Hosts become monitors: { server, hostIds, parentId (a monitor to put
+  // them under, or none; 'new' is the old "under the server" = none: the
+  // server's monitor supplies them, made if missing), groupTags (tag each with
   // its host groups), interval, timeout }. Hosts already shown by a monitor
   // are skipped. When they're down is the server's rule.
   route('POST', '/api/zabbix/import', async ({ body, who }) => {
@@ -1960,14 +1986,12 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const groupName = new Map(list.groups.map((g) => [g.id, g.name]));
     const have = new Set(zabbixMonitorsOf(sv.id).flatMap((m) => [`id:${m.config.hostId}`, `host:${m.config.host}`]));
     const common = { type: 'zabbix', interval: body.interval, timeout: body.timeout ?? 30, retries: body.retries };
-    if (body.parentId != null && body.parentId !== 'new') monitorOr404(body.parentId);
+    const parentId = body.parentId == null || body.parentId === '' || body.parentId === 'new' ? null : monitorOr404(body.parentId).id;
     const res = record(who, () => store.tx(() => {
-      let parentId = body.parentId == null || body.parentId === '' ? null : Number(body.parentId);
-      let parentNew = false;
-      if (body.parentId === 'new') {
-        parentId = store.createMonitor(normalizeMonitor({ ...common, name: sv.name, config: { server: sv.id } }));
-        parentNew = true;
-      }
+      // the server's own monitor supplies them: made if there's none
+      let sourceId = zabbixMonitorsOf(sv.id).find((m) => !m.config.hostId && !m.config.host)?.id ?? null;
+      const sourceNew = sourceId == null;
+      if (sourceNew) sourceId = store.createMonitor(normalizeMonitor({ ...common, name: sv.name, config: { server: sv.id } }));
       // a tag per host group: the whole name if it fits, else its last part
       const tagFor = new Map();
       const tagOf = (gid) => {
@@ -1998,8 +2022,8 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
         if (body.groupTags) store.setMonitorTags(id, [...new Set(x.groupIds.map(tagOf).filter(Boolean))]);
         created.push(id);
       }
-      engine.reload([...created, ...(parentNew ? [parentId] : [])]);
-      return { created, skipped, parentId, parentNew };
+      engine.reload([...created, ...(sourceNew ? [sourceId] : [])]);
+      return { created, skipped, parentId, sourceId, sourceNew };
     }), (r) => ({
       kind: 'monitor',
       summary: `Added ${count(r.created.length, 'Zabbix host')} from ${sv.name}${r.parentId ? ` under ${monRef(r.parentId)}` : ''}`,

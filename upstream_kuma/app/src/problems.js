@@ -27,6 +27,9 @@ export { SEVERITIES };
 export const SOURCES = ['oid', 'item', 'cpu', 'memory', 'disk'];
 // The monitor types that have values to read.
 export const READABLE = new Set(['snmp', 'zabbix']);
+// Whether problem definitions can read `m`: an SNMP device, a Zabbix host
+// (not the Zabbix server's own monitor: it has no items).
+export const readable = (m) => READABLE.has(m.type) && !(m.type === 'zabbix' && !m.config?.hostId && !m.config?.host);
 export const OPS = ['in', 'not-in', '<', '<=', '>', '>='];
 const MAX_READINGS = 20;
 

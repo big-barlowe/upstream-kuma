@@ -1438,6 +1438,12 @@ body.phone .action-undo-btn { padding-inline: 9px; }
 .flow-svg .node.blob-node:is(.down, .blocked, .paused) .blob-sign { fill: #cbd5e1; }
 .flow-svg .node.blob-node:is(.down, .blocked, .paused) .node-badge > :not(circle) { opacity: 1; }
 .flow-svg .node.blob-node:is(:hover, :focus, .focused) .blob-rim { stroke: var(--foam); }
+/* the mark of the source that supplies a card, on its icon's corner */
+.flow-svg .supply-badge .blob-rim { stroke: var(--panel-solid); stroke-width: 22; paint-order: stroke; }
+.flow-svg .node:is(.blocked, .paused) .supply-badge .blob-rim { fill: #334155; }
+.flow-svg .node:is(.blocked, .paused) .supply-badge .blob-water { fill: #475569; }
+.flow-svg .node:is(.blocked, .paused) .supply-badge .blob-core { fill: #64748b; }
+.flow-svg .node:is(.blocked, .paused) .supply-badge .blob-sign { fill: #cbd5e1; }
 .flow-svg .node.blob-node.focused .blob-rim { stroke-width: 9; }
 /* Zabbix's six severities, on the same scale as problem severity */
 .zbx-sev { display: inline-block; flex: none; font-size: 0.7rem; font-weight: 700; padding: 1px 8px; border-radius: 999px; border: 1px solid; white-space: nowrap; letter-spacing: 0.02em; --sev: var(--faint); color: color-mix(in srgb, var(--sev) 55%, white); border-color: color-mix(in srgb, var(--sev) 60%, transparent); background: color-mix(in srgb, var(--sev) 14%, transparent); }
@@ -1848,3 +1854,10 @@ body.phone .sources .source-main { flex-basis: calc(100% - 54px); }
 body.phone .sources .source-actions { width: 100%; padding-left: 54px; }
 .picker-title { display: flex; align-items: center; gap: 10px; }
 .picker-title h2 { margin: 0; }
+
+/* a monitor a source supplies (app.js suppliedBy()), and a source's list */
+.supplied-by { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 0.88rem; color: var(--muted); margin-top: 6px; }
+.supplied-by .chip { display: inline-flex; align-items: center; gap: 6px; }
+.supplied-by.cut .blob-mark { filter: grayscale(1) brightness(0.8); }
+.rel-icon.supply { background: none; border: 0; display: inline-flex; align-items: center; }
+.rel-supplies { margin-bottom: 14px; }

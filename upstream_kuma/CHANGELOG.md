@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.29.0
+
+- **A source supplies its monitors instead of being their parent.** A Zabbix host is read through its Zabbix server, and a Home Assistant entity through its instance, but what you put under the host depends on the host, not on Zabbix. So the source's monitor is no longer above them: when it's down, what it supplies shows as **Source down** (grey, listed in the source's alert, no alert of its own) and blocks nothing, so the checks under a Zabbix host keep running. When the source is back they're read again at once, and a host that was already down doesn't alert a second time.
+- **Your hosts and entities come out from under their source** on the first start: imports used to put them there. It's one entry in the Actions log, so it can be undone. Imports now put them at the top level or under the monitor you pick, and still make the source's own monitor if it's missing. A source can't be made the parent of what it supplies (a CSV that says so is imported without it, with a warning).
+- **The source's mark on what it supplies**: a small Zabbix or Home Assistant blob on the card's icon in Flows (warbling while you point at the card or trace it), *Supplied by … source* in the details panel and on the monitor's page, and on the source's own, the list of what it **Supplies**, above what it depends on and feeds.
+- Problem definitions no longer count a Zabbix server's own monitor as a host they can read.
+
 ## 0.28.0
 
 - **When a Zabbix host is down is now its server's rule**, set once for all its hosts with **Edit** on the server in Settings → Sources, and shown on the server's row, on each host's page and in its settings. (It used to be chosen per host when adding them, and couldn't be seen or changed afterwards.)

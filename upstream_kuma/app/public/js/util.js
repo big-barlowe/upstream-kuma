@@ -81,6 +81,9 @@ export const STATUS_LABEL = {
   blocked: 'Blocked upstream',
   paused: 'Paused',
 };
+// A monitor's status in words: "Source down" when it can't be read because
+// the source that supplies it is down (still 'blocked' for colours).
+export const statusText = (m) => (m.unsupplied ? 'Source down' : STATUS_LABEL[m.status]);
 export const BEAT_STATUS = { 0: 'down', 1: 'up', 2: 'pending', 3: 'paused', 4: 'blocked' }; // 3: a pause, only in event lists
 
 export const TYPE_LABEL = {

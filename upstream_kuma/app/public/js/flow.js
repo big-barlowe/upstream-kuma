@@ -1,4 +1,4 @@
-import { h, svg, STATUS_LABEL, TYPE_LABEL, fmtMs, fill } from './util.js';
+import { h, svg, statusText, TYPE_LABEL, fmtMs, fill } from './util.js';
 import { iconSvg, BLOB, SIGNS } from './icons.js';
 
 const NODE_W = 184;
@@ -424,6 +424,8 @@ export const LAYOUTS = {
 function streamState(m) {
   if (!m) return 'flow';
   if (m.type === 'group') return m.status === 'blocked' ? 'still' : 'flow';
+  // its source is down: it can't be read, but what's under it still is
+  if (m.unsupplied) return 'flow';
   if (m.status === 'down') return 'dry';
   if (m.status === 'blocked' || m.status === 'paused') return 'still';
   return 'flow';
@@ -536,7 +538,7 @@ function tagRow(tags) {
 // card scrolls what didn't fit).
 function subline(m) {
   if (m.type === 'group') return `Group · ${m.children.length} inside`;
-  if (m.status === 'blocked') return 'Blocked upstream';
+  if (m.status === 'blocked') return m.unsupplied ? `Source down${m.supplierName ? `: ${m.supplierName}` : ''}` : 'Blocked upstream';
   if (m.status === 'down') return m.msg || 'Down';
   if (m.status === 'paused') return 'Paused';
   if (m.type === 'minecraft' && /players/.test(m.msg)) return `${m.msg.split(' · ')[0]} · ${fmtMs(m.ping)}`;
@@ -648,6 +650,37 @@ function sourceBlob(c, kind) {
       svg('path', { class: 'blob-water', d: HOLE.water })),
     svg('path', { class: 'blob-core', d: HOLE.core }),
     SIGNS[kind] ? svg('path', { class: 'blob-sign', d: SIGNS[kind] }) : null);
+}
+
+// The small mark of the source that supplies a card (a Zabbix host's,
+// a Home Assistant entity's), on the corner of its icon: still, and warbling
+// only while the card is pointed at, focused or traced (warble(on)).
+const SUPPLY = { cx: BADGE.cx + 11, cy: BADGE.cy + 11, d: 15 };
+function supplyBadge(kind, name) {
+  const [cx, cy] = HOLE.c;
+  const s = SUPPLY.d / 150; // the blob's outline is about 150 units across
+  const rim = svg('path', { class: 'blob-rim', d: HOLE.rim });
+  const water = svg('path', { class: 'blob-water', d: HOLE.water });
+  const el = svg('g', { class: `supply-badge blob-${kind}`, transform: `translate(${SUPPLY.cx - cx * s} ${SUPPLY.cy - cy * s}) scale(${s})` },
+    svg('title', {}, `Supplied by ${name}`),
+    rim, water,
+    svg('path', { class: 'blob-core', d: HOLE.core }),
+    SIGNS[kind] ? svg('path', { class: 'blob-sign', d: SIGNS[kind] }) : null);
+  let on = false;
+  const warbleOn = (yes) => {
+    if (yes === on || STILL) return;
+    on = yes;
+    if (!yes) {
+      for (const a of el.querySelectorAll('animate')) a.remove();
+      return;
+    }
+    const f = holeWarble();
+    const a = [warble(f.rim, '7s'), warble(f.water, '5s')];
+    rim.append(a[0]);
+    water.append(a[1]);
+    for (const x of a) x.beginElement?.();
+  };
+  return { el, warble: warbleOn };
 }
 
 function sourceHole(x, y, focused) {
@@ -856,7 +889,7 @@ export class FlowView {
       const keep = new Set([focus, ...rel.up.keys(), ...rel.down.keys()]);
       shown = monitors.filter((m) => keep.has(m.id)).map((m) => ({ ...m, parents: m.parents.filter((p) => keep.has(p)), allParents: m.parents }));
     }
-    const key = JSON.stringify([this.mode, focus, shown.map((m) => [m.id, m.name, isRound(m) + isBlob(m), m.parents, iconKey(m.icon), m.tagList?.map((t) => t.name + t.color)])]);
+    const key = JSON.stringify([this.mode, focus, shown.map((m) => [m.id, m.name, isRound(m) + isBlob(m), m.parents, iconKey(m.icon), m.tagList?.map((t) => t.name + t.color), m.supplierKind, m.supplierName])]);
     if (key !== this.topology) this.#build(shown, key, focus, rel);
     this.#paint(monitors);
   }
@@ -943,6 +976,7 @@ export class FlowView {
       svg('path', { d: 'M0 -0.6V4.8' }),
       svg('path', { class: 'i-dot', d: 'M0 -4.4h0.01' }));
 
+      const supply = !group && m.supplierKind ? supplyBadge(m.supplierKind, m.supplierName ?? 'its source') : null;
       const inner = svg('g', { class: 'node-inner' },
         title,
         svg('rect', { class: 'sel-ring', x: -4, y: -4, width: W + 8, height: H + 8, rx: group ? W / 2 + 4 : 18 }),
@@ -953,6 +987,7 @@ export class FlowView {
           : svg('g', { class: `node-badge${m.icon ? ` kind-${m.icon.kind}` : ''}` },
             svg('circle', { class: 'ring', cx: BADGE.cx, cy: BADGE.cy, r: BADGE.r }),
             iconSvg(m.icon, BADGE.cx, BADGE.cy, 18, 'badge-clip') ?? svg('circle', { class: 'dot', cx: BADGE.cx, cy: BADGE.cy, r: 5 })),
+        supply?.el,
         group ? null : svg('g', { class: 'clip-name' }, name),
         group ? null : svg('g', { class: 'clip-sub' }, sub),
         !group && parentCount > 1 ? svg('text', { class: 'multi', x: NODE_W - 12, y: 42, 'text-anchor': 'end' }, `⑂${parentCount}`) : null,
@@ -1012,13 +1047,22 @@ export class FlowView {
         marquee(name, text.nameFull, text.nameFit, 'name-clip', NAME_FONT, on);
         marquee(sub, text.subFull, text.subFit, text.multi ? 'sub-clip-multi' : 'sub-clip', SUB_FONT, on);
       };
+      if (supply) {
+        // its source's mark warbles while the card is pointed at, focused or traced
+        const lit = (yes) => () => supply.warble(yes || m.id === focus);
+        g.addEventListener('pointerenter', lit(true));
+        g.addEventListener('pointerleave', lit(false));
+        g.addEventListener('focus', lit(true));
+        g.addEventListener('blur', lit(false));
+        if (m.id === focus) requestAnimationFrame(() => supply.warble(true));
+      }
       if (!group) {
         g.addEventListener('pointerenter', scroll(true));
         g.addEventListener('pointerleave', scroll(false));
         g.addEventListener('focus', scroll(true));
         g.addEventListener('blur', scroll(false));
       }
-      this.nodeEls.set(m.id, { g, inner, pool, title, sub, role, tags: m.tagList ?? [], s: scale, badge, expandAt, label: groupLabel, text, still: blob });
+      this.nodeEls.set(m.id, { g, inner, pool, title, sub, role, tags: m.tagList ?? [], s: scale, badge, expandAt, label: groupLabel, text, still: blob, supply: Boolean(supply) });
     }
 
     const hole = sourceHole(srcX, srcY, focus === SOURCE);
@@ -1529,7 +1573,7 @@ export class FlowView {
       if (round) sub.textContent = t.subFull;
       else marquee(sub, t.subFull, t.subFit, t.multi ? 'sub-clip-multi' : 'sub-clip', SUB_FONT, t.hover);
       const issues = (m.issues ?? []).map((i) => `\n⚠ ${i.name}${i.value ? `: ${i.value}` : ''}`).join('');
-      title.textContent = `${m.name} — ${STATUS_LABEL[m.status]}${m.msg ? `\n${m.msg}` : ''}${issues}${tags.length ? `\nTags: ${tags.map((t) => t.name).join(', ')}` : ''}`;
+      title.textContent = `${m.name} — ${statusText(m)}${m.msg ? `\n${m.msg}` : ''}${issues}${tags.length ? `\nTags: ${tags.map((t) => t.name).join(', ')}` : ''}`;
     }
     this.#waterChanged();
   }
@@ -1586,6 +1630,7 @@ export class FlowView {
     const ripples = new Map(); // scale → [x, y] badge centres
     const pulses = [];
     const holes = []; // nodes with marks over their corner (pulses, a group's ripple)
+    const badges = []; // source badges ripples spread over
     for (const [id, n] of this.nodeEls) {
       const b = this.boxes.get(id);
       if (n.off || !b || !n.status) continue;
@@ -1593,6 +1638,7 @@ export class FlowView {
       if (n.status === 'up' && !n.context && !n.still) { // Zabbix's blob warbles instead
         if (!ripples.has(s)) ripples.set(s, []);
         ripples.get(s).push([b.x + n.badge.cx * s, b.y + n.badge.cy * s, n.badge.r]);
+        if (n.supply) badges.push({ b, s });
       }
       // Zabbix's blob turns grey instead of pulsing
       const pulse = n.still ? null : n.status === 'down' ? PULSE.down : n.sev ? PULSE[n.sev] : null;
@@ -1600,7 +1646,7 @@ export class FlowView {
       if (pulse || (n.label && n.status === 'up' && !n.context && !n.still)) holes.push({ n, b, s });
     }
     const labels = [...this.nodeEls.values()].filter((n) => n.label && !n.off).map((n) => n.label);
-    this.drawn = { ripples, pulses, holes, labels };
+    this.drawn = { ripples, pulses, holes, labels, badges };
   }
 
   // The canvases are stretched to the map by CSS until they're redrawn at its
@@ -1694,7 +1740,8 @@ export class FlowView {
       ctx.stroke();
     }
     // This canvas is over the cards: keep what sits on top of them clear,
-    // the details button while it shows and the group labels that show.
+    // the details button while it shows, the group labels that show and
+    // the source badges on cards.
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'destination-out';
     ctx.beginPath();
@@ -1708,6 +1755,14 @@ export class FlowView {
     }
     for (const l of this.drawn.labels) {
       if (l.el.classList.contains('show') || l.el.classList.contains('pinned')) ctx.roundRect(l.x - 1, l.y - 1, l.w + 2, l.h + 2, l.r + 1);
+    }
+    // the source's mark on a card's icon: the ripples go behind it
+    for (const { b, s } of this.drawn.badges ?? []) {
+      const r = (SUPPLY.d / 2 + 1.5) * s;
+      const cx = b.x + SUPPLY.cx * s;
+      const cy = b.y + SUPPLY.cy * s;
+      ctx.moveTo(cx + r, cy);
+      ctx.arc(cx, cy, r, 0, 2 * Math.PI);
     }
     ctx.fill();
     ctx.globalCompositeOperation = 'source-over';

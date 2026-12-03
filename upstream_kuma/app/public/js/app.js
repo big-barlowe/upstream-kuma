@@ -1,6 +1,6 @@
-import { api, h, svg, toast, modal, confirmDialog, storage, store, STATUS_LABEL, BEAT_STATUS, TYPE_LABEL, fmtTime, fmtAgo, fmtFor, fmtPct, fmtMs, fill, session } from './util.js';
+import { api, h, svg, toast, modal, confirmDialog, storage, store, STATUS_LABEL, statusText, BEAT_STATUS, TYPE_LABEL, fmtTime, fmtAgo, fmtFor, fmtPct, fmtMs, fill, session } from './util.js';
 import { FlowView, lineage, SOURCE, sourceMark } from './flow.js';
-import { iconEl, actionIcon } from './icons.js';
+import { iconEl, actionIcon, blobMark } from './icons.js';
 import { heartbeatBar, zoomableChart } from './chart.js';
 import { renderMonitorForm, iconChooser, field, TYPE_FIELDS } from './forms.js';
 import { renderNotifications } from './notifications.js';
@@ -366,7 +366,7 @@ function refreshRows() {
     r.el.className = `row ${m.status}${active ? ' active' : ''}${ui.selected.has(m.id) ? ' selected' : ''}${treeView && !treeView.match.has(m.id) ? ' context' : ''}`;
     for (const d of r.el.querySelectorAll('.dot')) {
       d.className = `dot ${m.status}${d.classList.contains('meta-dot') ? ' meta-dot' : ''}`;
-      d.title = STATUS_LABEL[m.status];
+      d.title = statusText(m);
     }
     r.el.querySelector('.beats')?.replaceWith(heartbeatBar(m.beats, 10, { compact: true }));
     const pct = r.el.querySelector('.pct');
@@ -531,6 +531,7 @@ function drawTree(vis) {
 }
 
 function streamClass(m) {
+  if (m.unsupplied) return 'flow'; // can't be read, but what's under it still is
   if (m.status === 'down') return 'dry';
   if (m.status === 'blocked' || m.status === 'paused') return 'still';
   return 'flow';
@@ -766,8 +767,8 @@ function row(m, parentId, path, depth, hasKids) {
   },
     // With icons, the status dot sits on the icon's corner to save width.
     ui.anyIcons
-      ? h('span', { class: `row-icon${m.icon ? '' : ' bare'}` }, iconEl(m.icon, 18), h('span', { class: `dot ${m.status}`, title: STATUS_LABEL[m.status] }))
-      : h('span', { class: `dot ${m.status}`, title: STATUS_LABEL[m.status] }),
+      ? h('span', { class: `row-icon${m.icon ? '' : ' bare'}` }, iconEl(m.icon, 18), h('span', { class: `dot ${m.status}`, title: statusText(m) }))
+      : h('span', { class: `dot ${m.status}`, title: statusText(m) }),
     h('span', { class: 'row-name', title: m.name }, m.name),
     sevMark(m),
     tagDots(m),
@@ -787,7 +788,7 @@ function row(m, parentId, path, depth, hasKids) {
       m.type === 'group' ? h('span', { class: 'muted small' }, `${m.children.length}`) : [
         heartbeatBar(m.beats, 10, { compact: true }),
         h('span', { class: 'pct' }, listPct(m.uptime24)),
-        h('span', { class: `dot meta-dot ${m.status}`, title: STATUS_LABEL[m.status] }),
+        h('span', { class: `dot meta-dot ${m.status}`, title: statusText(m) }),
       ]));
   el.style.setProperty('--depth', depth);
   listShown.rows.push({ el, id: m.id, state: rowState(m) });
@@ -1345,7 +1346,10 @@ async function renderDashboard(isUpdate = false) {
   // the trace, and simply has nothing matching below it.
   const keep = vis && ui.focus != null && ui.focus !== SOURCE && !vis.show.has(ui.focus) ? new Set([ui.focus, ...ancestorsOf(ui.focus)]) : null;
   const shown = state.monitors.filter((m) => !vis || vis.show.has(m.id) || keep?.has(m.id))
-    .map((m) => ({ ...m, tagList: tagsOf(m), context: Boolean(vis && !vis.match.has(m.id)) }));
+    .map((m) => {
+      const src = m.suppliedBy == null ? null : state.byId.get(m.suppliedBy);
+      return { ...m, tagList: tagsOf(m), context: Boolean(vis && !vis.match.has(m.id)), supplierKind: src?.sourceServer ?? null, supplierName: src?.name ?? null };
+    });
   flow.render(shown, ui.focus, { selected: ui.selected, selectMode: ui.selectMode });
   const toggle = $('#select-toggle');
   toggle.setAttribute('aria-pressed', String(ui.selectMode));
@@ -1558,7 +1562,7 @@ function tickers(root) {
 // that's known: a group's status comes from its contents).
 function statusSince(m, size = '') {
   if (!m.since) return null;
-  return h('span', { class: `status-since ${size}`, title: `${STATUS_LABEL[m.status]} since ${fmtTime(m.since)}` }, `for ${fmtFor(Date.now() - m.since)}`);
+  return h('span', { class: `status-since ${size}`, title: `${statusText(m)} since ${fmtTime(m.since)}` }, `for ${fmtFor(Date.now() - m.since)}`);
 }
 
 // Pause / resume, as a pause or play symbol.
@@ -1714,6 +1718,19 @@ document.addEventListener('scroll', (e) => {
 }, true);
 window.addEventListener('resize', () => closeMenu());
 
+// The source that supplies `m` (a Zabbix host's server, a Home Assistant
+// entity's instance), with its mark: "Supplied by [Zabbix] source". `link`
+// makes the source's chip (a button in Flows, a link on the page).
+const SOURCE_KIND = { zabbix: 'Zabbix', homeassistant: 'Home Assistant' };
+function suppliedBy(m, link) {
+  const src = m.suppliedBy == null ? null : state.byId.get(m.suppliedBy);
+  if (!src) return null;
+  return h('div', { class: `supplied-by${m.unsupplied ? ' cut' : ''}`, title: `${src.name} (${SOURCE_KIND[src.sourceServer] ?? 'a source'}) supplies it: when ${src.name} is down, it shows as Source down without blocking what’s under it` },
+    'Supplied by ', link(src, [blobMark(src.sourceServer, 16), src.name]), ' source');
+}
+// What the source monitor `m` supplies, closest names first.
+const suppliedOf = (m) => (m.sourceServer ? state.monitors.filter((x) => x.suppliedBy === m.id).sort(byName) : []);
+
 function renderInfo() {
   const box = $('#flow-info');
   const m = state.byId.get(ui.info);
@@ -1745,9 +1762,10 @@ function renderInfo() {
         h('div', { class: 'target' }, TYPE_LABEL[m.type], m.target && m.type !== 'push' ? ` · ${m.target}` : '')),
       h('button', { class: 'icon-btn', 'aria-label': 'Close details', title: 'Close', onclick: () => setFocus(ui.focus, null) }, '×')),
     h('div', { class: 'info-status' },
-      h('span', { class: `badge ${m.status}` }, STATUS_LABEL[m.status]),
+      h('span', { class: `badge ${m.status}` }, statusText(m)),
       statusSince(m),
       m.type === 'group' ? null : h('span', { class: 'muted small' }, `checked ${fmtAgo(m.lastCheck)} · every ${m.interval}s`)),
+    suppliedBy(m, (src, label) => h('button', { type: 'button', class: 'chip link', title: `Focus on ${src.name}`, onclick: () => setFocus(src.id, src.id) }, label)),
     m.msg ? h('p', { class: 'info-msg' }, m.msg) : null,
     // Near the top: the upstream and downstream lists below can get long.
     h('div', { class: 'info-actions' },
@@ -1765,6 +1783,10 @@ function renderInfo() {
         stat('Uptime · 24h', fmtPct(m.uptime24))),
       heartbeatBar(m.beats, 30),
     ],
+    m.sourceServer ? h('div', { class: 'info-rel' },
+      h('h4', null, h('span', { class: 'rel-icon supply' }, blobMark(m.sourceServer, 14)), 'Supplies', h('span', { class: 'count' }, suppliedOf(m).length)),
+      chips(suppliedOf(m), `Nothing yet. Add ${SOURCE_KIND[m.sourceServer] === 'Zabbix' ? 'hosts' : 'entities'} from it in Settings → Sources.`),
+      suppliedOf(m).length ? h('p', { class: 'muted small' }, `When ${m.name} is down, these show as Source down, without blocking what’s under them.`) : null) : null,
     h('div', { class: 'info-rel' },
       h('h4', null, h('span', { class: 'rel-icon up' }, '↑'), 'Depends on', h('span', { class: 'count' }, up.length)),
       chips(up, 'Nothing. This is a top-level monitor.'),
@@ -1827,8 +1849,9 @@ async function renderDetail(id, isUpdate = false) {
         h('div', { class: 'crumbs' }, parents.length
           ? parents.map((p, i) => [i ? ' · ' : '', h('a', { href: `#/monitor/${p.id}` }, p.name)]).flat().concat(' ↓')
           : 'Top level'),
-        h('h1', null, iconEl(m.icon, 30), m.name, ' ', h('span', { class: `badge big ${m.status}` }, STATUS_LABEL[m.status]), statusSince(m, 'big')),
+        h('h1', null, iconEl(m.icon, 30), m.name, ' ', h('span', { class: `badge big ${m.status}` }, statusText(m)), statusSince(m, 'big')),
         h('div', { class: 'target' }, TYPE_LABEL[m.type], m.target && m.type !== 'push' ? ` · ${m.target}` : ''),
+        suppliedBy(m, (src, label) => h('a', { class: 'chip link', href: `#/monitor/${src.id}` }, label)),
         tagLine(m, {
           cls: 'detail-tags',
           pill: (t) => ({
@@ -1911,6 +1934,10 @@ async function renderDetail(id, isUpdate = false) {
 
     h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', null, 'Hierarchy')),
+      m.sourceServer ? h('div', { class: 'rel rel-supplies' },
+        h('h4', null, h('span', { class: 'rel-icon supply' }, blobMark(m.sourceServer, 14)), 'Supplies', h('span', { class: 'count' }, suppliedOf(m).length)),
+        relChips(suppliedOf(m)),
+        h('p', { class: 'muted small' }, `What ${m.name} supplies isn’t under it: when it’s down, they show as Source down and its alert lists them, without blocking what’s under them.`)) : null,
       h('div', { class: 'rel-grid' },
         h('div', { class: 'rel' }, h('h4', null, h('span', { class: 'rel-icon up' }, '↑'), 'Parent monitors'), relChips(parents),
           parents.length > 1 ? h('p', { class: 'muted small' }, m.parentMode === 'any' ? 'Blocked only when every parent is down.' : 'Blocked when any parent is down.') : null),

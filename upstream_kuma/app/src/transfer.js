@@ -7,6 +7,7 @@ import { decodeDataUrl } from './icons.js';
 import { parseCsv, toCsv } from './csv.js';
 import { normalizeMonitor, normalizeTag, TAG_COLORS } from './validate.js';
 import { haServers } from './checkers/homeassistant.js';
+import { supplierMap } from './engine.js';
 
 const SEP = '|';
 const splitList = (cell) => cell.split(SEP).map((s) => s.trim()).filter(Boolean);
@@ -342,12 +343,15 @@ export function importCsv(store, text, { mode = 'add', dryRun = false } = {}) {
           : `Parent "${ref}" isn't in the file and no monitor has that name`);
         return null;
       };
+      // a source (Zabbix, Home Assistant) supplies its monitors; it isn't their parent
+      const supplier = has('parents') ? supplierMap(store.listMonitors()) : new Map();
       for (const row of rows) {
         if (row.bad || !has('parents') || (row.match && mode === 'skip')) continue;
         const ids = [];
         for (const ref of splitList(row.v.parents)) {
           const id = resolve(ref, row);
           if (id === row.id) error(row.line, 'A monitor cannot be its own parent');
+          else if (id != null && supplier.get(row.id) === id) warn(row.line, `"${ref}" supplies ${row.v.name || 'it'} already, so it isn't made its parent (when it's down, ${row.v.name || 'it'} shows as Source down without blocking what's under it)`);
           else if (id != null && !ids.includes(id)) ids.push(id);
         }
         store.setParents(row.id, ids);

@@ -278,7 +278,7 @@ test('servers: tested before they are saved, and the token stays here', async ()
   assert.equal(t.version, '7.0.5');
 });
 
-test('hosts become monitors under the server, tagged with their groups', async () => {
+test('hosts become monitors supplied by the server, tagged with their groups', async () => {
   const { call, store, engine } = setup();
   const { id: sid } = await call('POST', '/api/zabbix/servers', { name: 'Lab', url: URL_, token: TOKEN });
   const list = await call('GET', `/api/zabbix/servers/${sid}/hosts`);
@@ -288,25 +288,32 @@ test('hosts become monitors under the server, tagged with their groups', async (
 
   const r = await call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101', '102'], parentId: 'new', groupTags: true, interval: 120 });
   assert.equal(r.created.length, 2);
-  const parent = store.getMonitor(r.parentId);
+  // the server's own monitor is made, and supplies them: it isn't their parent
+  assert.equal(r.parentId, null);
+  assert.equal(r.sourceNew, true);
+  const parent = store.getMonitor(r.sourceId);
   assert.deepEqual([parent.name, parent.type, parent.config], ['Lab', 'zabbix', { server: sid }]);
   const web = store.getMonitor(r.created[0]);
   assert.deepEqual(web.config, { server: sid, hostId: '101', host: 'web-01' });
   assert.equal(web.interval, 120);
   assert.equal(web.timeout, 30);
-  assert.deepEqual(engine.graph.parentsOf(web.id), [parent.id]);
+  assert.deepEqual(engine.graph.parentsOf(web.id), []);
+  assert.equal(engine.supplier.get(web.id), parent.id);
   const tagName = new Map(store.listTags().map((t) => [t.id, t.name]));
   assert.deepEqual(store.monitorTagIds(web.id).map((t) => tagName.get(t)).sort(), ['Datacenter/Rack 1', 'Linux servers']);
   // logged as one action
   const [action] = (await call('GET', '/api/actions')).actions;
-  assert.equal(action.summary, 'Added 2 Zabbix hosts from Lab under Lab');
+  assert.equal(action.summary, 'Added 2 Zabbix hosts from Lab');
 
   // added hosts are marked, and skipped when picked again
   const again = await call('GET', `/api/zabbix/servers/${sid}/hosts`);
   assert.deepEqual(again.serverMonitors, [parent.id]);
   assert.deepEqual(again.hosts.find((h) => h.id === '101').monitorIds, [web.id]);
-  const r2 = await call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101', '103'], parentId: parent.id, groupTags: true });
+  // its source can't be its parent too
+  await assert.rejects(call('POST', '/api/monitors/move', { moves: [{ id: web.id }], toParentId: parent.id }), /Lab supplies Web server 01 already/);
+  const r2 = await call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101', '103'], groupTags: true });
   assert.deepEqual(r2.skipped, ['Web server 01']);
+  assert.equal(r2.sourceNew, false, 'the server’s monitor is there already');
   assert.deepEqual(store.listTags().map((t) => t.name).sort(), ['Datacenter/Rack 1', 'Linux servers', 'Printers'], 'no second tag for a group seen before');
 
   // checks: the printer is down (unreachable); everything under the server works
