@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.27.1
+
+- **Fixed: Settings → Sources repeated a source's kind after its name** when the name was the kind itself ("Zabbix  Zabbix", "Home Assistant  Home Assistant", the names the forms suggest). The kind now shows only when the name doesn't already say it.
+
 ## 0.27.0
 
 - **Zabbix.** Show hosts your Zabbix server already monitors, without moving their monitoring: Zabbix keeps checking them (with its templates, triggers and integrations), and Upstream Kuma reads what it found through the Zabbix API, places them in your hierarchy and alerts once for the root cause. Add the server in **Settings → Sources** (its address and an API token; the token stays on the server), then tick hosts in **Add Zabbix hosts** (search, filter by host group) to add them as monitors, under a monitor for the Zabbix server itself by default (so a Zabbix outage blocks them instead of alerting for each), optionally tagged with their host groups. The Zabbix server's monitor wears Zabbix's mark (its red blob with the Z) in the list and on its page, and in Flows it's that blob at the source's size, warbling like it, with its hosts flowing out of it. Like the source it's outlined only when you point at it or trace it; when Zabbix stops answering it turns grey and still, and its hosts are blocked with their streams dry. From then on they're ordinary monitors: move them, give them parents and dependents, tag them. Zabbix 6.0 and later (tested with 7.0 and 8.0).

@@ -70,7 +70,8 @@ export function renderSources(box, { state, navigate }) {
   const row = ({ kind, name, what, lines, actions, badge, badgeTitle }) => h('div', { class: `source-row source-${kind}` },
     blobMark(kind, 40),
     h('div', { class: 'source-main' },
-      h('div', { class: 'source-name' }, h('strong', null, name), h('span', { class: 'muted small' }, what), badge ? h('span', { class: 'source-badge', title: badgeTitle }, badge) : null),
+      // the kind beside the name, unless the name already says it ("Zabbix", "Home Assistant")
+      h('div', { class: 'source-name' }, h('strong', null, name), name.trim().toLowerCase() === what.toLowerCase() ? null : h('span', { class: 'muted small' }, what), badge ? h('span', { class: 'source-badge', title: badgeTitle }, badge) : null),
       lines.filter(Boolean).map((l) => h('div', { class: 'muted small' }, l))),
     actions?.filter(Boolean).length ? h('div', { class: 'source-actions' }, actions) : null);
 
