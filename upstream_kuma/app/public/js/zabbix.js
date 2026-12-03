@@ -1,16 +1,17 @@
 // Zabbix in the UI: Settings → Sources (servers, and picking hosts to show as
 // monitors), the monitor form's fields for a zabbix monitor, and what its
 // checks collected (GET api/monitors/:id/data: the host, its open problems,
-// its items' latest values) on its page, its Items page and in Flows' details.
-import { api, h, svg, fill, toast, confirmDialog, fmtAgo, fmtTime } from './util.js';
-import { fmtBytes, fmtBps, fmtUptime, meter, snmpSnapshot } from './snmp.js';
+// its items' latest values) on its page, its All data page and in Flows' details.
+import { resourceToggle, resourcePanel } from './resources.js';
+import { api, h, svg, fill, toast, confirmDialog, fmtAgo, fmtTime, session } from './util.js';
+import { fmtBytes, fmtBps, fmtUptime, meter, snmpSnapshot, saveDisplay, definitionReads, definitionCell } from './snmp.js';
 import { pickValueDialog } from './problems.js';
 
 export const zabbixSnapshot = snmpSnapshot; // the same route and cache
 
 const SEV_LABEL = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
 const DOWN_LABEL = {
-  none: 'Never: only when Zabbix can’t reach it',
+  none: 'no severity (off)',
   information: 'Information or worse',
   warning: 'Warning or worse',
   average: 'Average or worse',
@@ -107,7 +108,7 @@ export function zabbixSummary(m, snap) {
 
 // ---- the monitor page ---------------------------------------------------------------
 
-// opts: { rerender, itemsHref }
+// opts: { rerender, itemsHref, watch (what problem definitions read here) }
 export function zabbixSections(m, snap, opts) {
   const d = snap?.data;
   const head = (title, left = [], right = []) => h('div', { class: 'card-head snmp-head' }, h('h2', null, title), left, h('span', { class: 'snmp-head-right' }, right));
@@ -128,7 +129,7 @@ export function zabbixSections(m, snap, opts) {
   const hostCard = h('section', { class: 'card' },
     head('Zabbix host',
       [h('span', { class: `muted small${old ? ' snmp-stale' : ''}` }, `${old ? 'last ' : ''}read ${fmtAgo(snap.at)}`)],
-      [hostLink(d), h('a', { class: 'btn small', href: opts.itemsHref, title: 'Every item of this host, with its latest value' }, `Items (${d.items.length})`)]),
+      [hostLink(d)]),
     h('dl', { class: 'snmp-grid' },
       fact('Host name', host.host, ''),
       fact('Visible name', host.name !== host.host ? host.name : null),
@@ -154,7 +155,7 @@ export function zabbixSections(m, snap, opts) {
     head('Problems in Zabbix', [h('span', { class: 'muted small' }, d.problems.length ? plural(d.problems.length, 'open problem') : 'none open')]),
     d.problems.length ? h('div', { class: 'zbx-problems' }, problemRows(d.problems, d))
       : h('p', { class: 'muted small' }, 'Zabbix has no open problems for this host.'),
-    h('p', { class: 'muted small' }, downRule(m.config)));
+    h('p', { class: 'muted small' }, downText(d.down, true)));
 
   const res = [];
   if (s.cpu != null) res.push({ label: 'CPU', value: s.cpu });
@@ -162,25 +163,55 @@ export function zabbixSections(m, snap, opts) {
   for (const x of s.disks ?? []) res.push({ label: x.name, value: x.value, detail: 'used' });
   const resources = res.length || s.uptime != null || s.ping != null ? h('section', { class: 'card' },
     head('Resources', [h('span', { class: 'muted small' }, [s.uptime != null ? `up ${fmtUptime(s.uptime)}` : null, s.ping != null ? `ping ${num(s.ping)} ms` : null].filter(Boolean).join(' · '))]),
-    res.length ? h('div', { class: 'snmp-res-grid' }, res.map((x) => h('div', { class: 'snmp-res' },
+    res.length ? h('div', { class: 'snmp-res-grid' }, res.map((x) => h('div', resourceToggle('snmp-res', m.id, x.label, opts.rerender),
       h('div', { class: 'snmp-res-head' }, h('span', null, x.label), h('span', { class: 'muted small' }, `${num(x.value)}%${x.detail ? ` ${x.detail}` : ''}`)),
-      meter(x.value / 100)))) : null) : null;
+      meter(x.value / 100)))) : null,
+    resourcePanel(m.id)) : null;
 
-  return [hostCard, problemsCard, resources];
+  // Values: items pinned with + Page (All data), and items problem
+  // definitions read on this host. Always shown: it's where All data opens.
+  const byKey = new Map(d.items.map((i) => [i.key, i]));
+  const pinned = (snap.display?.items ?? []).map((k) => ({ key: k, item: byKey.get(k) }));
+  const read = definitionReads(opts.watch, 'item', (r) => r.key).filter((x) => !(snap.display?.items ?? []).includes(x.ref));
+  const unpin = (k) => saveDisplay(m.id, { items: (snap.display?.items ?? []).filter((x) => x !== k) }, opts.rerender);
+  const valueCell = (i) => (i ? itemText(i).text : h('span', { class: 'muted' }, 'not on this host any more'));
+  const allData = h('a', { class: 'btn small', href: opts.itemsHref, title: 'Every item Zabbix collects for this host, with its latest value' }, `All data (${d.items.length})`);
+  const values = h('section', { class: 'card' },
+    head('Values', [], [allData]),
+    pinned.length || read.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'snmp-values' }, h('tbody', null,
+      pinned.map(({ key, item }) => h('tr', null,
+        h('td', null, item?.name ?? key),
+        h('td', { class: 'snmp-value' }, valueCell(item)),
+        h('td', { class: 'mono muted small' }, key),
+        h('td', { class: 'snmp-row-ctls admin-only' }, h('button', { class: 'snmp-ctl', title: 'Take it off this page', onclick: () => unpin(key) }, 'Remove')))),
+      read.map((x) => h('tr', { class: 'value-read' },
+        h('td', null, definitionCell(x)),
+        h('td', { class: 'snmp-value' }, byKey.has(x.ref) ? itemText(byKey.get(x.ref)).text : x.value),
+        h('td', { class: 'mono muted small' }, x.ref),
+        h('td', { class: 'admin-only' }))))))
+      : h('p', { class: 'muted small' }, session.admin ? 'Nothing pinned here yet. Open All data and use + Page on an item to show it here.' : 'Every item Zabbix collects for this host is under All data.'));
+
+  return [hostCard, problemsCard, values, resources];
 }
 
-// "Down when Zabbix can't reach it, or while it has a High or Disaster problem."
-function downRule(c = {}) {
-  const avail = c.availability !== false && c.availability !== 'false';
-  const sev = c.severity || 'none';
-  const prob = sev === 'none' ? null : sev === 'disaster' ? 'a Disaster problem' : sev === 'high' ? 'a High or Disaster problem' : `a problem of ${SEV_LABEL[['', 'information', 'warning', 'average'].indexOf(sev)]} or worse`;
-  if (!avail && !prob) return 'Upstream Kuma shows this host as up whatever Zabbix finds (its settings say so).';
-  return `Upstream Kuma shows it as down ${[avail ? 'when Zabbix can’t reach it' : null, prob ? `while it has ${prob} open` : null].filter(Boolean).join(', or ')}.`;
+// A server's down rule (normalizeDown() in src/zabbix.js) in words: "Down
+// while it has a problem tagged scope:availability, or when Zabbix can't
+// reach it." `host`: about one host ("this server's rule" pointer).
+export function downText(rule, host = false) {
+  if (!rule) return host ? 'When it counts as down is set on its Zabbix server, in Settings → Sources.' : '';
+  const sev = rule.severity ?? 'none';
+  const parts = [
+    rule.tag ? `while it has a problem tagged ${rule.tag}` : null,
+    rule.interfaces ? 'when Zabbix can’t reach its interfaces' : null,
+    sev === 'none' ? null : `while it has ${sev === 'disaster' ? 'a Disaster problem' : sev === 'high' ? 'a High or Disaster problem' : `a problem of ${SEV_LABEL[['', 'information', 'warning', 'average'].indexOf(sev)]} or worse`}`,
+  ].filter(Boolean);
+  const text = parts.length ? `${host ? 'Down' : 'A host is down'} ${parts.join(', or ')}.` : `${host ? 'Never down' : 'A host is never down'} because of what Zabbix finds (only when Upstream Kuma can’t read it).`;
+  return host ? `${text} (Its Zabbix server’s rule, set in Settings → Sources.)` : text;
 }
 
 // ---- items ----------------------------------------------------------------------------
 
-// The Items page (#/monitor/:id/items): every item, grouped by its component
+// The All data page (#/monitor/:id/items): every item, grouped by its component
 // tag, searchable; a number opens its history, and + Problem (admins) makes
 // it a reading of a problem definition. UI state survives the poll's redraws.
 const itemsUi = { id: null, q: '', open: new Set(), chart: null, range: 24, drawn: '' };
@@ -205,7 +236,7 @@ export function renderZabbixItems(main, m, { pick = null, navigate, force = fals
   const sel = keepFocus ? [keepFocus.selectionStart, keepFocus.selectionEnd] : null;
   const back = h('a', { class: 'muted small', href: `#/monitor/${m.id}` }, `← ${m.name}`);
   if (!d?.items) {
-    fill(main, h('div', { class: `stack zbx-items-page${pick ? ' picking' : ''}` }, back, h('h1', null, 'Items'),
+    fill(main, h('div', { class: `stack zbx-items-page${pick ? ' picking' : ''}` }, back, h('h1', null, 'All Zabbix data'),
       h('p', { class: 'muted' }, snap ? 'No data yet. It is read from Zabbix with every check.' : 'Loading…')));
     return;
   }
@@ -226,8 +257,12 @@ export function renderZabbixItems(main, m, { pick = null, navigate, force = fals
     pickId: pick,
     navigate,
   });
+  // + Page: pin an item to the host's page (its Values card)
+  const pinnedKeys = snap.display?.items ?? [];
+  const togglePage = (i) => saveDisplay(m.id, { items: pinnedKeys.includes(i.key) ? pinnedKeys.filter((k) => k !== i.key) : [...pinnedKeys, i.key] }, rerender);
   const row = (i) => {
     const v = itemText(i);
+    const onPage = pinnedKeys.includes(i.key);
     const open = itemsUi.chart === i.id;
     const canChart = numeric(i) && !i.error;
     return [h('tr', { class: `zbx-item${open ? ' open' : ''}${i.error ? ' zbx-unsupported' : ''}` },
@@ -242,7 +277,13 @@ export function renderZabbixItems(main, m, { pick = null, navigate, force = fals
         h('div', { class: 'mono muted small zbx-key', title: i.description || null }, i.key)),
       h('td', { class: 'zbx-value', title: v.title ?? null }, v.text),
       h('td', { class: 'muted small nowrap', title: i.clock ? fmtTime(i.clock) : null }, i.clock ? fmtAgo(i.clock) : 'never'),
-      h('td', { class: 'num admin-only' }, i.error ? null : h('button', {
+      h('td', { class: 'num admin-only zbx-item-ctls' }, pick ? null : h('button', {
+        type: 'button',
+        class: `btn small zbx-pick zbx-page${onPage ? ' on' : ' ghost'}`,
+        'aria-pressed': String(onPage),
+        title: onPage ? 'Take it off the host’s page' : 'Show it on the host’s page, under Values',
+        onclick: () => togglePage(i),
+      }, onPage ? '✓ Page' : '+ Page'), i.error ? null : h('button', {
         type: 'button',
         class: `btn small zbx-pick${pick ? ' primary' : ' ghost'}`,
         title: 'Use this value in a problem definition',
@@ -263,8 +304,8 @@ export function renderZabbixItems(main, m, { pick = null, navigate, force = fals
   const pickNote = pick ? h('div', { class: 'banner zbx-pick-note' }, 'Pick the value the problem definition should read: ', h('strong', null, '+ Problem'), ' on its row.') : null;
   fill(main, h('div', { class: 'stack zbx-items-page' },
     back,
-    h('div', { class: 'page-head' }, h('h1', null, `Items of ${m.name}`),
-      h('p', { class: 'muted' }, `${plural(d.items.length, 'item')} Zabbix collects for ${d.host.host}, with their latest values (read ${fmtAgo(snap.at)}). Open a number to see its history.`)),
+    h('div', { class: 'page-head' }, h('h1', null, 'All Zabbix data'),
+      h('p', { class: 'muted' }, `${plural(d.items.length, 'item')} Zabbix collects for ${d.host.host}, with their latest values (read ${fmtAgo(snap.at)}). Open a number to see its history.${session.admin ? ' + Page shows an item on the host’s page, + Problem uses it in a problem definition.' : ''}`)),
     pickNote,
     h('section', { class: 'card' },
       h('div', { class: 'zbx-items-tools' }, search, hostLink(d),
@@ -441,12 +482,20 @@ export function zabbixFields(draft, onName) {
       return;
     }
     if (!servers.some((s) => s.id === c.server)) c.server = (servers.find((s) => s.name.toLowerCase() === String(c.server ?? '').toLowerCase()) ?? servers[0]).id;
+    // when a host counts as down: its server's rule
+    const ruleBox = h('p', { class: 'help' });
+    const paintRule = () => {
+      const sv = servers.find((s) => s.id === c.server);
+      fill(ruleBox, downText(sv?.down), ' ', h('a', { href: '#/settings/sources' }, `${sv?.name ?? 'Its server'}’s rule`), ', for all its hosts.');
+    };
     fill(box,
       servers.length > 1 ? h('div', { class: 'field' },
         h('label', { for: 'f-zbx-server' }, 'Zabbix server'),
-        h('select', { id: 'f-zbx-server', onchange: (e) => { c.server = e.target.value; delete c.hostId; c.host = ''; loadHosts(); } },
+        h('select', { id: 'f-zbx-server', onchange: (e) => { c.server = e.target.value; delete c.hostId; c.host = ''; paintRule(); loadHosts(); } },
           servers.map((s) => h('option', { value: s.id, selected: s.id === c.server }, s.name)))) : null,
-      hostBox);
+      hostBox,
+      ruleBox);
+    paintRule();
     loadHosts();
   }).catch((err) => fill(box, h('p', { class: 'muted' }, err.message)));
   return box;
@@ -454,8 +503,22 @@ export function zabbixFields(draft, onName) {
 
 // ---- Settings → Sources -----------------------------------------------------------------
 
+const DOWN_DEFAULT = { tag: 'scope:availability', interfaces: true, severity: 'none' };
+
 export function zabbixServerForm(s, { first = false, onSaved, onCancel }) {
-  const d = { name: s?.name ?? (first ? 'Zabbix' : ''), url: s?.url ?? '', token: '', ignoreTls: Boolean(s?.ignoreTls) };
+  const d = { name: s?.name ?? (first ? 'Zabbix' : ''), url: s?.url ?? '', token: '', ignoreTls: Boolean(s?.ignoreTls), down: { ...DOWN_DEFAULT, ...s?.down } };
+  const down = d.down;
+  const tagOn = h('input', { type: 'checkbox', checked: Boolean(down.tag), onchange: (e) => { down.tag = e.target.checked ? tagInput.value.trim() || DOWN_DEFAULT.tag : ''; tagInput.disabled = !e.target.checked; if (e.target.checked) tagInput.value = down.tag; } });
+  const tagInput = h('input', { class: 'zbx-tag-input', value: down.tag || DOWN_DEFAULT.tag, disabled: !down.tag, spellcheck: false, 'aria-label': 'Problem tag', oninput: (e) => { down.tag = e.target.value.trim(); } });
+  const downBox = h('fieldset', { class: 'zbx-down' },
+    h('legend', null, 'A host is down'),
+    h('label', { class: 'check' }, tagOn, h('span', null, 'while it has an open problem tagged'), tagInput),
+    h('small', null, 'Zabbix’s own templates tag the triggers that mean a host is gone (Unavailable by ICMP ping, Zabbix agent is not available, No SNMP data collection) with scope:availability. A tag name alone (scope) matches any value.'),
+    h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: down.interfaces, onchange: (e) => { down.interfaces = e.target.checked; } }), h('span', null, 'when Zabbix can’t reach its interfaces')),
+    h('small', null, 'Only hosts Zabbix polls (passive agent, SNMP, IPMI or JMX interfaces) can be unreachable; one checked by an active agent or by ping alone shows Unknown and never counts.'),
+    h('div', { class: 'zbx-sev-field' }, h('span', null, 'while it has an open problem of'),
+      h('select', { 'aria-label': 'Problem severity', onchange: (e) => { down.severity = e.target.value; } }, DOWN_ORDER.map((k) => h('option', { value: k, selected: down.severity === k }, DOWN_LABEL[k])))),
+    h('small', null, 'For every host of this server. Problems Zabbix suppresses (maintenance) never count, and every problem still shows on its host’s page.'));
   const result = h('div', { class: 'zbx-test-result' });
   const text = (key, label, help, attrs = {}) => h('div', { class: 'field' },
     h('label', { for: `zbx-${key}` }, label),
@@ -493,6 +556,7 @@ export function zabbixServerForm(s, { first = false, onSaved, onCancel }) {
     text('url', 'Address', 'Where the Zabbix frontend opens, e.g. https://zabbix.example.com/ (or the full …/api_jsonrpc.php).', { placeholder: 'https://zabbix.example.com/' }),
     text('token', 'API token', s?.hasToken ? 'Saved. Leave blank to keep it.' : 'In Zabbix: User settings → API tokens → Create API token. The user only needs to read the hosts you want here.', { type: 'password', placeholder: s?.hasToken ? '••••••••' : '' })),
   h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: d.ignoreTls, onchange: (e) => { d.ignoreTls = e.target.checked; } }), h('span', null, 'Ignore certificate errors (a self-signed certificate)')),
+  downBox,
   result,
   h('div', { class: 'form-actions' },
     h('button', { type: 'button', class: 'btn ghost', onclick: onCancel }, 'Cancel'),
@@ -505,7 +569,7 @@ export function zabbixServerForm(s, { first = false, onSaved, onCancel }) {
 // import; reload() asks Zabbix again.
 export function zabbixHostPicker(box, { state, navigate, server: sv, changed }) {
   const addBox = box;
-  let picker = { server: sv.id, data: null, error: null, loading: false, q: '', group: '', hideAdded: true, picked: new Set(), parent: 'auto', groupTags: true, availability: true, severity: 'none', interval: 60 };
+  let picker = { server: sv.id, data: null, error: null, loading: false, q: '', group: '', hideAdded: true, picked: new Set(), parent: 'auto', groupTags: true, interval: 60 };
   const load = changed;
 
   async function loadHosts() {
@@ -571,11 +635,7 @@ export function zabbixHostPicker(box, { state, navigate, server: sv, changed }) 
             parentChoices.map((o) => h('option', { value: o.value, selected: picker.parent === o.value }, o.label)),
             others.length ? h('optgroup', { label: 'Another monitor' }, others.map((mm) => h('option', { value: String(mm.id), selected: picker.parent === String(mm.id) }, mm.name))) : null),
           h('small', null, 'With the server’s monitor above them, a Zabbix outage blocks them instead of sending an alert for every host. You can move them anywhere afterwards.')),
-        h('div', { class: 'field' },
-          h('label', null, 'Down when'),
-          h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: picker.availability, onchange: (e) => { picker.availability = e.target.checked; } }), h('span', null, 'Zabbix can’t reach it')),
-          h('div', { class: 'zbx-sev-field' }, h('span', null, 'or it has an open problem of'),
-            h('select', { 'aria-label': 'Problem severity', onchange: (e) => { picker.severity = e.target.value; } }, DOWN_ORDER.map((k) => h('option', { value: k, selected: picker.severity === k }, DOWN_LABEL[k]))))),
+        h('p', { class: 'muted small' }, downText(sv.down), ' This is ', sv.name, '’s rule for all its hosts; change it with Edit on the server above.'),
         h('div', { class: 'zbx-add-row' },
           h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: picker.groupTags, onchange: (e) => { picker.groupTags = e.target.checked; } }), h('span', null, 'Tag them with their host groups')),
           h('label', { class: 'check' }, h('span', null, 'Read every'),
@@ -596,8 +656,6 @@ export function zabbixHostPicker(box, { state, navigate, server: sv, changed }) 
                     hostIds: [...picker.picked],
                     parentId: picker.parent === 'auto' ? (serverMon ?? 'new') : picker.parent === '' ? null : Number(picker.parent),
                     groupTags: picker.groupTags,
-                    availability: picker.availability,
-                    severity: picker.severity,
                     interval: picker.interval,
                   },
                 });

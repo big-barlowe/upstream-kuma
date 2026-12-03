@@ -2,7 +2,6 @@
 import { MONITOR_TYPES } from './checkers/index.js';
 import { parseExtraOids, CARD_MAX } from './checkers/snmp.js';
 import { validateIconSpec } from './icons.js';
-import { DOWN_SEVERITIES } from './zabbix.js';
 
 export class HttpError extends Error {
   constructor(status, message) {
@@ -35,6 +34,10 @@ export function normalizeMonitor(body, existing) {
   if (!MONITOR_TYPES.includes(type)) throw new HttpError(400, `Unknown monitor type "${type}"`);
   const interval = int(body.interval, base.interval ?? 60, 10, 86400);
   const config = body.config && typeof body.config === 'object' ? body.config : base.config ?? {};
+  if (type === 'zabbix' && config.items != null) {
+    const v = config.items;
+    if (!Array.isArray(v) || v.length > 500 || v.some((x) => typeof x !== 'string' || !x || x.length > 500)) throw new HttpError(400, 'items must be a list of Zabbix item keys');
+  }
   if (type === 'snmp') {
     badRequest(() => parseExtraOids(config.oids));
     for (const key of ['hide', 'card']) {
@@ -43,9 +46,6 @@ export function normalizeMonitor(body, existing) {
       if (!Array.isArray(v) || v.length > 2000 || v.some((x) => typeof x !== 'string' || x.length > 300)) throw new HttpError(400, `${key} must be a list of names`);
     }
     if ((config.card?.length ?? 0) > CARD_MAX) throw new HttpError(400, `The card can show at most ${CARD_MAX} values`);
-  }
-  if (type === 'zabbix' && config.severity && !DOWN_SEVERITIES.includes(config.severity)) {
-    throw new HttpError(400, `Zabbix severity must be one of ${DOWN_SEVERITIES.join(', ')}`);
   }
   return {
     name,

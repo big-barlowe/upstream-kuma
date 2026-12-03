@@ -9,6 +9,7 @@ import { checkers } from '../src/checkers/index.js';
 import { ZabbixHub, ZabbixClient, apiUrl, atLeast, standardValues, setZabbixHub } from '../src/zabbix.js';
 import { evaluate } from '../src/problems.js';
 import { exportCsv, importCsv } from '../src/transfer.js';
+import { normalizeMonitor } from '../src/validate.js';
 
 // A Zabbix API over HTTP: answers the methods the hub calls from `z`, and
 // records every call.
@@ -42,7 +43,7 @@ const z = {
   problems: [
     { eventid: '9001', objectid: '501', name: 'High CPU utilization', severity: '2', clock: String(now - 600), acknowledged: '0', suppressed: '0', opdata: 'Current: 93 %', tags: [{ tag: 'scope', value: 'performance' }] },
     { eventid: '9002', objectid: '502', name: 'Disk is full', severity: '4', clock: String(now - 60), acknowledged: '1', suppressed: '1', opdata: '', tags: [] },
-    { eventid: '9003', objectid: '503', name: 'Unavailable by ICMP ping', severity: '4', clock: String(now - 30), acknowledged: '0', suppressed: '0', opdata: '', tags: [] },
+    { eventid: '9003', objectid: '503', name: 'Unavailable by ICMP ping', severity: '4', clock: String(now - 30), acknowledged: '0', suppressed: '0', opdata: '', tags: [{ tag: 'scope', value: 'availability' }] },
   ],
   triggers: { 501: ['101'], 502: ['103'], 503: ['102'] },
   items: [
@@ -179,21 +180,29 @@ test('up, down, and what the card says', async () => {
   assert.deepEqual(web.data.host.groups, ['Datacenter/Rack 1', 'Linux servers']);
   assert.equal(web.data.zabbix.url, URL_);
   assert.deepEqual(web.data.summary.disks.map((d) => d.name), ['/var', '/']);
-  // ...unless warnings count as down here
-  const strict = await check({ hostId: '101', severity: 'warning' });
-  assert.equal(strict.ok, false);
-  assert.equal(strict.msg, 'Warning: High CPU utilization');
+  assert.deepEqual(web.data.down, { tag: 'scope:availability', interfaces: true, severity: 'none' }, 'the default rule');
   // unreachable: down with Zabbix's own error, whatever the problems say
-  const printer = await check({ hostId: '102', severity: 'none' });
+  const printer = await check({ hostId: '102' });
   assert.equal(printer.ok, false);
   assert.match(printer.msg, /^Zabbix can’t reach it: Timeout while connecting/);
   assert.equal(printer.ping, undefined, 'a failed ping has no response time');
-  // reachability ignored: by default problems alone don't make it down...
-  assert.equal((await check({ hostId: '102', availability: false })).ok, true);
-  assert.equal((await check({ hostId: '102', availability: 'false', severity: 'none' })).ok, true);
-  // ...but with High or worse counting, its High problem does
-  const printer2 = await check({ hostId: '102', availability: false, severity: 'high' });
-  assert.equal(printer2.msg, 'High: Unavailable by ICMP ping');
+  // the rule is the server's: reachability off, its availability-tagged problem still counts...
+  hubWith([{ ...LAB, down: { interfaces: false } }]);
+  assert.equal((await check({ hostId: '102' })).msg, 'Unavailable by ICMP ping');
+  // ...unless the tag is off too; then only a severity does
+  hubWith([{ ...LAB, down: { interfaces: false, tag: '' } }]);
+  assert.equal((await check({ hostId: '102' })).ok, true);
+  hubWith([{ ...LAB, down: { interfaces: false, tag: '', severity: 'high' } }]);
+  assert.equal((await check({ hostId: '102' })).msg, 'High: Unavailable by ICMP ping');
+  // warnings counting as down
+  hubWith([{ ...LAB, down: { severity: 'warning' } }]);
+  const strict = await check({ hostId: '101' });
+  assert.equal(strict.ok, false);
+  assert.equal(strict.msg, 'Warning: High CPU utilization');
+  // a tag name alone takes any value (web-01's problem is scope:performance)
+  hubWith([{ ...LAB, down: { tag: 'Scope' } }]);
+  assert.equal((await check({ hostId: '101' })).msg, 'High CPU utilization');
+  hubWith([LAB]);
   // a suppressed problem (maintenance) doesn't count
   const db = await check({ hostId: '103' });
   assert.equal(db.ok, true);
@@ -277,12 +286,12 @@ test('hosts become monitors under the server, tagged with their groups', async (
     [['web-01', 'up', 2, 0], ['printer-03', 'down', 1, 0], ['db-01', 'up', 1, 0], ['old-box', 'unknown', 0, 0]]);
   assert.equal(list.groups.length, 3);
 
-  const r = await call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101', '102'], parentId: 'new', groupTags: true, severity: 'average', interval: 120 });
+  const r = await call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101', '102'], parentId: 'new', groupTags: true, interval: 120 });
   assert.equal(r.created.length, 2);
   const parent = store.getMonitor(r.parentId);
   assert.deepEqual([parent.name, parent.type, parent.config], ['Lab', 'zabbix', { server: sid }]);
   const web = store.getMonitor(r.created[0]);
-  assert.deepEqual(web.config, { server: sid, hostId: '101', host: 'web-01', availability: true, severity: 'average' });
+  assert.deepEqual(web.config, { server: sid, hostId: '101', host: 'web-01' });
   assert.equal(web.interval, 120);
   assert.equal(web.timeout, 30);
   assert.deepEqual(engine.graph.parentsOf(web.id), [parent.id]);
@@ -344,9 +353,9 @@ test('a value problem watches Zabbix monitors and opens on an item', async () =>
 test('CSV names the server, so another install finds its own', async () => {
   const a = setup();
   const { id: sid } = await a.call('POST', '/api/zabbix/servers', { name: 'Lab', url: URL_, token: TOKEN });
-  await a.call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101'], parentId: 'new', severity: 'disaster' });
+  await a.call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101'], parentId: 'new' });
   const csv = exportCsv(a.store);
-  assert.match(csv, /,Lab,web-01,101,true,disaster,/);
+  assert.match(csv, /,Lab,web-01,101(,|\n|$)/);
   assert.ok(!csv.includes(sid));
 
   const b = setup();
@@ -354,7 +363,12 @@ test('CSV names the server, so another install finds its own', async () => {
   const res = importCsv(b.store, csv, { mode: 'create' });
   assert.equal(res.errors?.length ?? 0, 0);
   const web = b.store.listMonitors().find((m) => m.config.host === 'web-01');
-  assert.deepEqual(web.config, { server: other, hostId: '101', host: 'web-01', availability: true, severity: 'disaster' });
+  assert.deepEqual(web.config, { server: other, hostId: '101', host: 'web-01' });
+  // a 0.27 file's per-host down settings are ignored, with a warning
+  const old = 'name,type,zabbix_server,zabbix_host,zabbix_availability,zabbix_severity\nOld,zabbix,LAB,db-01,false,high';
+  const res3 = importCsv(b.store, old, { mode: 'create' });
+  assert.match(res3.warnings.map((w) => w.message).join(), /"zabbix_severity" column is ignored: .*Settings → Sources/);
+  assert.deepEqual(b.store.listMonitors().find((m) => m.name === 'Old').config, { server: other, host: 'db-01' });
   // a server that isn't there yet: kept by name, with a warning
   const c = setup();
   const res2 = importCsv(c.store, csv, { mode: 'create' });
@@ -366,4 +380,49 @@ test('a Zabbix that refuses the connection says so', async () => {
   // throws an error with no message of its own
   const client = new ZabbixClient({ url: 'http://localhost:1/', token: 't' });
   await assert.rejects(client.raw('apiinfo.version', {}, { auth: false }), /^Error: Zabbix API: (Connection refused \(localhost:1\)|connect ECONNREFUSED)/);
+});
+
+test('down rules are the server’s, saved with it and taken from 0.27 monitors', async () => {
+  const { call } = setup();
+  const { id } = await call('POST', '/api/zabbix/servers', { name: 'Lab', url: URL_, token: TOKEN });
+  assert.deepEqual((await call('GET', '/api/zabbix')).servers[0].down, { tag: 'scope:availability', interfaces: true, severity: 'none' });
+  z.calls = [];
+  await call('PUT', `/api/zabbix/servers/${id}`, { down: { tag: ' scope : availability ', interfaces: false, severity: 'high' } });
+  assert.equal(z.calls.length, 0, 'a new rule needs no connection test');
+  assert.deepEqual((await call('GET', '/api/zabbix')).servers[0].down, { tag: 'scope:availability', interfaces: false, severity: 'high' });
+
+  // 0.27 kept it per monitor: a server without a rule takes what most of its monitors had
+  const store = new Store(':memory:');
+  store.setSetting('zabbix', { servers: [{ ...LAB }] });
+  for (const [host, c] of [['a', { availability: false, severity: 'high' }], ['b', { availability: false, severity: 'high' }], ['c', {}]]) {
+    store.createMonitor(normalizeMonitor({ name: host, type: 'zabbix', config: { server: 'z1', host, ...c }, interval: 60 }));
+  }
+  const engine = new Engine({ store, checkers, notify: async () => [], schedule: () => null, cancel: () => {}, jitter: () => 0.5 });
+  createApi({ store, engine, icons: { describe: () => null, sync: () => {}, hasUpload: () => false, saveUpload: () => {} }, auth: new Auth({ store, mode: 'off' }), zabbix: new ZabbixHub({ delay: 5 }) });
+  assert.deepEqual(store.getSetting('zabbix').servers[0].down, { tag: 'scope:availability', interfaces: false, severity: 'high' });
+});
+
+test('items pinned to a host’s page are display settings, kept by CSV', async () => {
+  const { call, store, engine } = setup();
+  const { id: sid } = await call('POST', '/api/zabbix/servers', { name: 'Lab', url: URL_, token: TOKEN });
+  const r = await call('POST', '/api/zabbix/import', { server: sid, hostIds: ['101'], parentId: null });
+  const id = r.created[0];
+  await engine.check(id);
+  await engine.idle();
+  const at = store.getMonitorData(id).at;
+  const shown = await call('PUT', `/api/monitors/${id}/display`, { items: ['system.cpu.util', 'icmpping'] });
+  assert.deepEqual(shown.items, ['system.cpu.util', 'icmpping']);
+  assert.deepEqual((await call('GET', `/api/monitors/${id}/data`)).display.items, ['system.cpu.util', 'icmpping']);
+  assert.equal(store.getMonitorData(id).at >= at, true, 'the snapshot is kept');
+  await assert.rejects(call('PUT', `/api/monitors/${id}/display`, { items: 'icmpping' }), /list of Zabbix item keys/);
+  // a monitor with nothing to arrange
+  const ping = await call('POST', '/api/monitors', { name: 'P', type: 'ping', config: { host: '127.0.0.1' } });
+  await assert.rejects(call('PUT', `/api/monitors/${ping.id}/display`, { items: [] }), /no data to arrange/);
+  // CSV: zabbix_items, both ways
+  const csv = exportCsv(store);
+  assert.match(csv, /system\.cpu\.util \| icmpping/);
+  const b = setup();
+  await b.call('POST', '/api/zabbix/servers', { name: 'Lab', url: URL_, token: TOKEN });
+  importCsv(b.store, csv, { mode: 'create' });
+  assert.deepEqual(b.store.listMonitors().find((m) => m.config.host === 'web-01').config.items, ['system.cpu.util', 'icmpping']);
 });

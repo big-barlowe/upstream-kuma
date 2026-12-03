@@ -1,9 +1,9 @@
 // A host Zabbix monitors, as Zabbix sees it (src/zabbix.js does the API).
-// Down when Zabbix can't reach it (`availability`, on unless false) or while
-// it has an open problem at least as bad as `severity` (default high; 'none'
-// = never). Without a host, the monitor is the Zabbix server itself: up while
-// the API answers and takes the token.
-import { zabbixHub, availability, standardValues, frontendUrl, SEVERITIES, SEVERITY_LABEL } from '../zabbix.js';
+// When it's down is its server's rule (`down` in Settings → Sources,
+// normalizeDown() in zabbix.js), the same for every host of that server.
+// Without a host, the monitor is the Zabbix server itself: up while the API
+// answers and takes the token.
+import { zabbixHub, availability, standardValues, frontendUrl, normalizeDown, hasTag, SEVERITIES, SEVERITY_LABEL } from '../zabbix.js';
 
 const MAX_PROBLEMS = 200;
 const cut = (s, n = 160) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -23,18 +23,24 @@ export async function checkZabbix(monitor) {
   const server = hub.find(c.server);
   // `url`: the frontend, for links to the host there; `summary`: the
   // standard values, so the page needn't know item keys
-  const data = { zabbix: { server: server?.name ?? '', url: server ? frontendUrl(server.url) : null, version: got.version }, host, problems, items: got.items, summary: std };
+  const rule = normalizeDown(server?.down);
+  // `down`: the rule, so the page can say when it counts as down
+  const data = { zabbix: { server: server?.name ?? '', url: server ? frontendUrl(server.url) : null, version: got.version }, host, problems, items: got.items, summary: std, down: rule };
   const ping = std.ping ?? undefined;
   if (!host.monitored) return { ok: false, msg: 'Disabled in Zabbix, so nothing checks it', data };
 
   const reach = availability(host);
-  if (c.availability !== false && c.availability !== 'false' && reach === 'down') {
+  if (rule.interfaces && reach === 'down') {
     const err = host.interfaces.find((i) => i.main && i.available === 'down')?.error;
     return { ok: false, ping, msg: cut(`Zabbix can’t reach it${err ? `: ${err}` : ''}`), data };
   }
   const live = problems.filter((p) => !p.suppressed).sort((a, b) => b.severity - a.severity || b.since - a.since);
-  const min = SEVERITIES.indexOf(c.severity || 'none');
-  const bad = c.severity === 'none' || min < 0 ? [] : live.filter((p) => p.severity >= min);
+  const tagged = live.filter((p) => hasTag(p.tags, rule.tag));
+  if (tagged.length) {
+    return { ok: false, ping, msg: cut(`${tagged[0].name}${tagged.length > 1 ? ` (+${tagged.length - 1} more)` : ''}`), data };
+  }
+  const min = SEVERITIES.indexOf(rule.severity);
+  const bad = rule.severity === 'none' || min < 0 ? [] : live.filter((p) => p.severity >= min);
   if (bad.length) {
     return { ok: false, ping, msg: cut(`${SEVERITY_LABEL[bad[0].severity]}: ${bad[0].name}${bad.length > 1 ? ` (+${bad.length - 1} more)` : ''}`), data };
   }

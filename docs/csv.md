@@ -208,8 +208,9 @@ The remaining columns are the settings of particular monitor types. A filled-in 
 | `zabbix_server` | The Zabbix server, by its name in **Settings → Sources** (add it there first; its address and token aren't in the file). Blank = the only one there is. |
 | `zabbix_host` | The host's name in Zabbix (its technical *host name*, not the visible name). Blank, with no `zabbix_host_id`, makes a monitor for the Zabbix server itself: up while its API answers. |
 | `zabbix_host_id` | The host's id in Zabbix. Optional: tried first, then `zabbix_host`, so an export still finds its hosts in a rebuilt Zabbix. |
-| `zabbix_availability` | `true` (default) = down when Zabbix can't reach the host. |
-| `zabbix_severity` | Down while the host has an open problem at least this bad: `disaster`, `high`, `average`, `warning`, `information`, or `none` (never, the default: only when Zabbix can't reach it). |
+| `zabbix_items` | Items shown on the host's page (**+ Page** on its Items page), by key, separated by `\|`, e.g. `system.cpu.load[all,avg1] \| vfs.fs.size[/,pfree]`. |
+
+When a host counts as down isn't in the file: it's its Zabbix server's rule (Settings → Sources). A 0.27 file's `zabbix_availability` and `zabbix_severity` columns are ignored with a warning.
 
 ### `push`
 

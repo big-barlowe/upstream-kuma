@@ -1,5 +1,5 @@
 // Settings → Notifications: rules ("Alert <channels> when <problems> for
-// <tags>"), then the channels, then the problems. A rule is edited as a
+// <tags>"), then the channels (definitions: problems.js). A rule is edited as a
 // draft and saved with its Save button. Matching itself is in rules.js,
 // shared with the server.
 
@@ -8,7 +8,7 @@ import { tagPill, matchToggle, matchIcon, tagExprEditor, TAG_MATCH } from './tag
 import { parseTagExpr, exprName } from './filter.js';
 import { ruleTagTest, ruleProblem, SEVERITIES } from './rules.js';
 import { renderNotificationForm } from './forms.js';
-import { renderProblemsSection, sevBadge, PROBLEM_KINDS, takeDraftDefinition } from './problems.js';
+import { sevBadge, PROBLEM_KINDS } from './problems.js';
 import { actionIcon as icon } from './icons.js';
 
 export { PROBLEM_KINDS };
@@ -25,7 +25,6 @@ export async function renderNotifications(main, { state, editing: addingChannel 
   const rulesBox = h('div', { class: 'card rule-table', role: 'table', 'aria-label': 'Notification rules' });
   const addRuleBtn = h('button', { class: 'btn primary', onclick: () => addRule() }, '+ Add rule');
   const formBox = h('div');
-  const problemsBox = h('div', { class: 'problem-list' });
   const tags = () => state.tags;
 
   // Close the open picker on a click outside the rules, or on Escape. (Not
@@ -341,16 +340,10 @@ export async function renderNotifications(main, { state, editing: addingChannel 
     return renderNotifications(main, { state });
   };
 
-  // ---- problems -----------------------------------------------------------------
-
-  // a definition started from a value in a monitor's All data
-  const draft = takeDraftDefinition();
-  const problemsCtl = renderProblemsSection(problemsBox, { state, problems, onChanged: () => reload(), draft });
-
   fill(main, h('div', { class: 'stack' },
     h('div', { class: 'page-head' },
       h('h1', null, 'Notifications'),
-      h('p', { class: 'muted' }, 'Each rule sends a problem to channels, for the monitors with certain tags. An alert goes to every channel whose rule matches the monitor at fault.')),
+      h('p', { class: 'muted' }, 'Each rule sends a problem to channels, for the monitors with certain tags. An alert goes to every channel whose rule matches the monitor at fault. What counts as a problem is set under ', h('a', { href: '#/settings/problems' }, 'Problem definitions'), '.')),
     h('div', { class: 'page-head section-head' },
       h('h2', null, 'Notification rules'),
       addRuleBtn),
@@ -359,15 +352,8 @@ export async function renderNotifications(main, { state, editing: addingChannel 
       h('h2', null, 'Channels'),
       h('button', { class: 'btn primary', onclick: () => showForm(null) }, '+ Add channel')),
     formBox,
-    channelsBox,
-    h('div', { class: 'page-head section-head' },
-      h('div', null,
-        h('h2', null, 'Problem definitions'),
-        h('p', { class: 'muted' }, 'What counts as a problem, for rules to alert on. Besides a monitor going down, a definition can watch an SNMP value on the monitors with certain tags, such as a UPS running on battery. Wherever it holds, that monitor has an open problem.')),
-      h('button', { class: 'btn primary', onclick: () => problemsCtl.add() }, '+ Add definition')),
-    problemsBox));
+    channelsBox));
   paintRules();
   paintChannels();
   if (addingChannel) showForm(null);
-  if (draft) requestAnimationFrame(() => problemsBox.querySelector('.problem-form')?.scrollIntoView({ block: 'start' }));
 }

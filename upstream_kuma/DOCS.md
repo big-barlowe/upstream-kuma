@@ -80,7 +80,7 @@ On a phone (or any window up to 700px wide), the page changes shape so Flows get
 
 ## Settings
 
-The **Settings** page has sections, listed on the left (on a phone, as tabs along the top): **General** (how long to keep heartbeat history, the public address that links in alerts point to, and the version), **Sources** (Home Assistant and Zabbix, see below), **Notifications** (rules, channels and problem definitions), **Tags**, **Users** (accounts, what viewers see, single sign-on and Google), **Import & export** (monitors as a CSV file), **MIB library** and **Account** (your own password, linked sign-ins, push notifications on this device, and signing out). Keeping them here, away from the monitor list, means tags and notifications aren't changed by accident.
+The **Settings** page has sections, listed on the left (on a phone, as tabs along the top): **General** (history retention, the public address that links in alerts point to, and the version), **Sources** (Home Assistant and Zabbix, see below), **Problem definitions** (what counts as a problem), **Notifications** (rules and channels), **Tags**, **Users** (accounts, what viewers see, single sign-on and Google), **Import & export** (monitors as a CSV file), **MIB library** and **Account** (your own password, linked sign-ins, push notifications on this device, and signing out). Keeping them here, away from the monitor list, means tags and notifications aren't changed by accident.
 
 ## Tags
 
@@ -126,9 +126,42 @@ Choose a monitor's icon under **Settings → General → Icon**:
 
 Favicons and image URLs are downloaded by the add-on and stored in its database, so the browser never has to reach the site (useful when Home Assistant is served over HTTPS and the site is plain HTTP, or only reachable from the add-on). The add-on checks for a favicon in the page's `<link rel="icon">` tags, then the site's home page, then `/favicon.ico`. Icons are refreshed weekly; saving the monitor fetches its icon again straight away.
 
+## Problem definitions
+
+**Settings → Problem definitions** says what counts as a problem, for notification rules to alert on. A **problem** is one that is happening: a definition that holds on a monitor right now, until it clears. Each definition has a **severity**, which its problems carry:
+
+- **Info**: listed under *Unresolved* on the Alerts page, nothing else changes.
+- **Warning**: the monitor's card pulses yellow in Flows, with a yellow mark in the list.
+- **Severe**: the card pulses red, with a red mark in the list.
+
+The pulse only shows while the monitor is up; a down monitor already shows red.
+
+**Monitor down** is built in and always severe: a monitor fails its check (after its retries) while everything it depends on is up. One alert names it and lists every monitor cut off beneath it, reminders follow if the monitor has a reminder interval, and a resolved alert is sent when it comes back up. You can rename it, and turn the resolved alerts off.
+
+**+ Add definition** adds a **value** definition: it watches a value on the SNMP and Zabbix monitors with certain tags, and a monitor has an open problem while a test on that value holds. Start from a ready-made one (*UPS on battery*, *UPS battery low*, *UPS on bypass*, *CPU busy*, *Disk almost full*, *Memory almost full*) or **Custom**, an empty one where you choose what to read, and change anything:
+
+- **For monitors tagged**: pills (any/all) or an **Advanced** expression, like a rule. No tags means every SNMP and Zabbix monitor. The ready-made UPS definitions pick a tag called *UPS* if you have one.
+- **Readings**: where to find the value. Different makes report the same thing in different places, so a definition can have several readings, and each monitor uses the **first one it answers**. *UPS on battery*, for instance, reads the standard UPS-MIB first (most UPS network cards, including Eaton, Tripp Lite and Vertiv), then APC's, Eaton's and CyberPower's own values. A reading is an OID, a Zabbix item key, or CPU load, memory use or the fullest disk from what the SNMP or Zabbix check already collects, with a test: *is one of* / *is none of* some values, or *at least*, *above*, *at most*, *below* a number. When the MIB library knows the OID, its values are listed by name to tick. A reading can also be kept to one model of device or to certain monitors (see picking a value, below).
+- **Open after N checks in a row**: more than 1 rides out short blips, such as a UPS self-test.
+- **Include downstream monitors in the alert**: nothing below it is marked down (they keep being checked), but its alert lists them, so you know what's at risk. Handy for a UPS on battery.
+- **Send a resolved alert when it clears.**
+
+Each definition's card shows which monitors it watches and how many problems are open. A monitor's own page has a **Monitored data** section near the bottom, listing every definition that reads it: which reading it answered (and the OID's name), the value now, what opens the problem, and whether it's open. The value it reads also shows under **Values** on the page, beside the ones added with **+ Page**, marked with its definition. If a device stops answering a value while its problem is open, the problem stays open until a reading says otherwise. Deleting a definition also deletes the rules that only alert about it. A tagged monitor that is neither SNMP nor Zabbix can't be read at all.
+
+**Picking a value.** A tagged monitor that answers none of a definition's readings is listed as **can't be read**, on the definition's card and on the monitor's page, with **Pick a value**. That opens the monitor's *All data* with a banner saying what you're looking for. Find the value (searching helps), press **+ Problem** on its row, and choose:
+
+- **Problem when it**: the values that mean there's a problem (listed by name when a MIB knows them; the value it has now is underlined), or a number to compare with.
+- **Label**: what the reading is called on the card (the maker's name, say).
+- **Use it for**: any device that answers it (it goes last, after the existing readings), only devices of this model (same `sysObjectID`), or only this monitor.
+- **Add it to**: an existing definition, or a **new problem definition**, which opens the definition form with that reading and the monitor's tags filled in.
+
+**+ Problem** works on any row of *All data*, not only when picking, so it's also the way to alert on a value no ready-made definition covers.
+
+The **Alerts** page starts with **Unresolved**: every monitor that is down and every open problem, most severe first. Filter it by severity and by tag (pills or an expression). A problem on a monitor that isn't up shows its last known value. Below that is every alert that was sent, and which channels delivered it.
+
 ## Notifications
 
-**Settings → Notifications** has three parts: notification rules, channels and problem definitions.
+**Settings → Notifications** has two parts: notification rules and channels. What counts as a problem is set under **Settings → Problem definitions** (above).
 
 **Notification rules** decide who hears about what. They're listed as a table, one rule per row, which reads like a sentence: *Alert* [channels] *when* [problems] *for* [tags]. A cell too long for its column fades out at the edge; hover it to see everything. **+ Add rule** starts a new one, and the pencil at the end of a row opens that rule (the bin deletes it): click a cell to change it, then **Save** (or **Add**, for a new rule). Nothing changes until you save, and **×** drops the edits.
 
@@ -156,37 +189,6 @@ An alert goes to every channel of every rule that matches it, once per channel. 
 
 The webhook channel POSTs JSON: `{ kind, title, message, time, monitor, problem, affected: [{ id, name, depth }], upstream, facts: [{ key, label, value }], url }`. `kind` is `down`, `up`, `problem` (a problem opened) or `resolved` (it cleared); `problem` is its definition, `{ id, name, severity }`, for the last two. `upstream` names the monitors above the one at fault (root first, through each one's first parent), `facts` are the message's details one by one, and `url` links to the monitor if a public address is set (else `null`). The other channels send severe problems as loudly as a monitor going down, and warnings a step below.
 
-**Problem definitions** say what counts as a problem. A **problem** is one that is happening: a definition that holds on a monitor right now, until it clears. Each definition has a **severity**, which its problems carry:
-
-- **Info**: listed under *Unresolved* on the Alerts page, nothing else changes.
-- **Warning**: the monitor's card pulses yellow in Flows, with a yellow mark in the list.
-- **Severe**: the card pulses red, with a red mark in the list.
-
-The pulse only shows while the monitor is up; a down monitor already shows red.
-
-**Monitor down** is built in and always severe: a monitor fails its check (after its retries) while everything it depends on is up. One alert names it and lists every monitor cut off beneath it, reminders follow if the monitor has a reminder interval, and a resolved alert is sent when it comes back up. You can rename it, and turn the resolved alerts off.
-
-**+ Add definition** adds a **value** definition: it watches a value on the SNMP and Zabbix monitors with certain tags, and a monitor has an open problem while a test on that value holds. Start from a ready-made one (*UPS on battery*, *UPS battery low*, *UPS on bypass*, *CPU busy*, *Disk almost full*, *Memory almost full*) or a blank one, and change anything:
-
-- **For monitors tagged**: pills (any/all) or an **Advanced** expression, like a rule. No tags means every SNMP and Zabbix monitor. The ready-made UPS definitions pick a tag called *UPS* if you have one.
-- **Readings**: where to find the value. Different makes report the same thing in different places, so a definition can have several readings, and each monitor uses the **first one it answers**. *UPS on battery*, for instance, reads the standard UPS-MIB first (most UPS network cards, including Eaton, Tripp Lite and Vertiv), then APC's, Eaton's and CyberPower's own values. A reading is an OID, a Zabbix item key, or CPU load, memory use or the fullest disk from what the SNMP or Zabbix check already collects, with a test: *is one of* / *is none of* some values, or *at least*, *above*, *at most*, *below* a number. When the MIB library knows the OID, its values are listed by name to tick. A reading can also be kept to one model of device or to certain monitors (see picking a value, below).
-- **Open after N checks in a row**: more than 1 rides out short blips, such as a UPS self-test.
-- **Include downstream monitors in the alert**: nothing below it is marked down (they keep being checked), but its alert lists them, so you know what's at risk. Handy for a UPS on battery.
-- **Send a resolved alert when it clears.**
-
-Each definition's card shows which monitors it watches and how many problems are open. A monitor's own page has a **Monitored data** section near the bottom, listing every definition that reads it: which reading it answered (and the OID's name), the value now, what opens the problem, and whether it's open. If a device stops answering a value while its problem is open, the problem stays open until a reading says otherwise. Deleting a definition also deletes the rules that only alert about it. A tagged monitor that is neither SNMP nor Zabbix can't be read at all.
-
-**Picking a value.** A tagged monitor that answers none of a definition's readings is listed as **can't be read**, on the definition's card and on the monitor's page, with **Pick a value**. That opens the device's *All data* (a Zabbix host's *Items*) with a banner saying what you're looking for. Find the value (searching helps), press **+ Problem** on its row, and choose:
-
-- **Problem when it**: the values that mean there's a problem (listed by name when a MIB knows them; the value it has now is underlined), or a number to compare with.
-- **Label**: what the reading is called on the card (the maker's name, say).
-- **Use it for**: any device that answers it (it goes last, after the existing readings), only devices of this model (same `sysObjectID`), or only this monitor.
-- **Add it to**: an existing definition, or a **new problem definition**, which opens the definition form with that reading and the monitor's tags filled in.
-
-**+ Problem** works on any row of *All data*, not only when picking, so it's also the way to alert on a value no ready-made definition covers.
-
-The **Alerts** page starts with **Unresolved**: every monitor that is down and every open problem, most severe first. Filter it by severity and by tag (pills or an expression). A problem on a monitor that isn't up shows its last known value. Below that is every alert that was sent, and which channels delivered it.
-
 ### Push notifications on a phone
 
 A **Web push** channel is a channel like any other: rules decide which alerts it gets. What's different is who receives them: **each phone signs itself up**, rather than being typed into the channel. Make one push channel per kind of alert you want people to be able to pick, say *Push: everything* (a rule for any problem) and *Push: critical* (a rule for severe problems on monitors tagged *Critical*).
@@ -213,7 +215,7 @@ The notifications go through the phone's own push service (Apple's for iPhones, 
 | DNS | A record resolves (optionally against a specific resolver / expected value). SRV records read as `target:port`. |
 | Home Assistant | An entity isn't `unavailable`/`unknown`, or matches the expected state(s). With no entity, Home Assistant itself: up while its API answers (Flows draws it as Home Assistant's mark, with its entities flowing out of it). Offered once a Home Assistant is connected (see [Sources](#sources)), as Zabbix monitors are once a Zabbix server is. |
 | Minecraft | A Java Edition server answers a status request (the one the multiplayer server list uses). Enter the address you'd type into the game: its `_minecraft._tcp` SRV record is followed, or set a port to skip that. Shows players online and the version. Bedrock isn't supported. |
-| SNMP | A device answers an SNMP request for its system information (v1 or v2c, with its read-only community; v3 isn't supported yet). Every check also collects what it advertises, shown on the monitor's page and in its details panel in Flows: name, description, location, contact and uptime; every interface with its status, speed, traffic in and out (worked out between checks) and errors; CPU, memory and disks where the device reports them (servers and NAS boxes usually do, switches often don't); and any extra values you list as `Label = OID`. **All data** on the monitor's page reads everything the device reports, searchable and named from MIBs (see [SNMP MIBs](#snmp-mibs)), so values read as *up*, *41.5 degrees C* or *00:1a:2b:3c:4d:05* instead of bare numbers; **+ Page** adds a value to the monitor's page and **+ Card** to its card in Flows. **Customize** hides what you don't need from the page and picks up to two values for its card in Flows, e.g. *CPU 13% · Mem 18%* (by default the card shows the device name and how many links are up). Only whether it answers decides up or down for now. |
+| SNMP | A device answers an SNMP request for its system information (v1 or v2c, with its read-only community; v3 isn't supported yet). Every check also collects what it advertises, shown on the monitor's page and in its details panel in Flows: name, description, location, contact and uptime; every interface with its status, speed, traffic in and out (worked out between checks) and errors; CPU, memory and disks where the device reports them (servers and NAS boxes usually do, switches often don't; click one on the page for its history); and any extra values you list as `Label = OID`. **All data** (on the monitor's page, under **Values**) reads everything the device reports, searchable and named from MIBs (see [SNMP MIBs](#snmp-mibs)), so values read as *up*, *41.5 degrees C* or *00:1a:2b:3c:4d:05* instead of bare numbers; **+ Page** adds a value to the monitor's page and **+ Card** to its card in Flows. **Customize** hides what you don't need from the page and picks up to two values for its card in Flows, e.g. *CPU 13% · Mem 18%* (by default the card shows the device name and how many links are up). Only whether it answers decides up or down for now. |
 | Zabbix | A host your Zabbix server already monitors: Zabbix keeps checking it, and Upstream Kuma reads what Zabbix found. See [Zabbix](#zabbix). |
 | Push | Something calls `/api/push/<token>` at least once per interval. Add `?status=down&msg=…` to report a failure, `&ping=123` to record a time. |
 | Group | Nothing; it's a folder. |
@@ -244,18 +246,25 @@ If Zabbix already monitors your hosts, Upstream Kuma can show them without check
 
 **Connecting.** In Zabbix, make an API token (**User settings → API tokens → Create API token**) for a user that can read the hosts you want; read-only access is enough. Then in **Settings → Sources**, **+ Add source → Zabbix server**: a name, the address the Zabbix frontend opens at (e.g. `https://zabbix.example.com/`, or the full `…/api_jsonrpc.php`), and the token. It's tried before it's saved, and **Test connection** says which Zabbix version answered and how many hosts the token sees. Tick *Ignore certificate errors* for a self-signed certificate. The token never leaves Upstream Kuma (not even to the page; leave the field blank to keep it). Zabbix 6.0 and later are supported (tested with 7.0 and 8.0); several servers can be added.
 
+**When a host is down** is the server's rule, for all its hosts: **Edit** on the server in Settings → Sources, under *A host is down*. Any one of these is enough:
+
+- **while it has an open problem tagged** `scope:availability` (on by default). Zabbix's own templates put that tag on the triggers that mean a host is gone, such as *Unavailable by ICMP ping*, *Zabbix agent is not available* and *No SNMP data collection*, so this works whichever way Zabbix checks the host. Give another tag if your triggers use one; a tag name alone (`scope`) matches any value.
+- **when Zabbix can't reach its interfaces** (on by default): its passive agent, SNMP, IPMI or JMX interfaces stop answering. Hosts Zabbix only checks with an active agent or by ping have no such interface, show *Unknown* in the host list, and never count this way; the tag above covers them.
+- **while it has an open problem of** a severity you pick (off by default).
+
+Problems Zabbix suppresses (maintenance) never count, and every problem shows on its host's page either way. The rule is shown on the server's row, on each host's page and in its settings. (0.27 set this per host when adding them; 0.28 takes each server's rule from what most of its hosts had, plus the tag.)
+
 **Adding hosts.** **Add Zabbix hosts** lists every host the token sees, with its host groups, address and whether Zabbix can reach it. Search, pick a host group, tick the ones you want (the box in the header ticks every host shown) and choose:
 
 - **Put them under**: by default a new monitor for the Zabbix server itself (or the one you already have), so if Zabbix goes down its hosts are blocked rather than each sending an alert. That monitor's automatic icon is Zabbix's mark (the red blob with its Z), and in Flows it's drawn as that blob, the size of the source and warbling like it, outlined only while you point at it or trace it, and its name on hover, like a group's. When it's down (Zabbix's API stops answering) it turns grey and stops warbling, and its hosts are blocked, their streams dry. Pick another icon for it and it's an ordinary card. Or the top level, or any monitor.
-- **Down when**: Zabbix can't reach the host (its agent, SNMP, IPMI or JMX interfaces stop answering), and/or it has an open problem of a severity you pick (*Never* by default, which leaves it to reachability). Problems Zabbix suppresses (maintenance) never count.
 - **Tag them with their host groups**: a tag per host group (made if needed).
 - **Read every**: how often Upstream Kuma asks Zabbix (60 seconds by default). Checks that come due together share one set of API calls, so hundreds of hosts cost a handful of requests.
 
 Each host becomes a monitor like any other: move it, give it parents and dependents, tag it, pause it. Hosts already added are marked (and hidden unless you untick *Hide hosts already added*). A single host can also be added with **+ Add** (type *Zabbix*): start typing its host name and pick it. Leaving the host blank makes a monitor for the Zabbix server itself, up while its API answers and accepts the token.
 
-**What you see.** A Zabbix host's card in Flows shows its CPU and memory, or its open problems (*1 problem: High CPU utilization*), or why it's down (*Zabbix can't reach it: …*). Its details panel and page show the host (host name, groups, Zabbix tags, each interface and whether it answers), **Problems in Zabbix** (every open problem with its Zabbix severity, how long it's been open, and whether it's acknowledged or suppressed), and **Resources** (CPU, memory, each disk, uptime and ping, from the item keys Zabbix's own templates use). **Open in Zabbix** links to the host's problems there. **Items** lists every item Zabbix collects for the host with its latest value (named through its value map, in its units), grouped by component and searchable; click a number to see its history over the last hour, day, week or month (Zabbix's hourly trends for the longer ones). Only the newest values are copied into Upstream Kuma; history is read from Zabbix when you open it.
+**What you see.** A Zabbix host's card in Flows shows its CPU and memory, or its open problems (*1 problem: High CPU utilization*), or why it's down (*Zabbix can't reach it: …*). Its details panel and page show the host (host name, groups, Zabbix tags, each interface and whether it answers), **Problems in Zabbix** (every open problem with its Zabbix severity, how long it's been open, and whether it's acknowledged or suppressed), and **Resources** (CPU, memory, each disk, uptime and ping, from the item keys Zabbix's own templates use; click CPU, memory or a disk for its history). **Open in Zabbix** links to the host's problems there. **All data** (under **Values** on its page) lists every item Zabbix collects for the host with its latest value (named through its value map, in its units), grouped by component and searchable; click a number to see its history over the last hour, day, week or month (Zabbix's hourly trends for the longer ones). **+ Page** on an item shows it on the host's page under **Values** (click again, or **Remove** there, to take it off); items a problem definition reads show there too, marked with the definition. Only the newest values are copied into Upstream Kuma; history is read from Zabbix when you open it.
 
-**Problems on Zabbix data.** Problem definitions read Zabbix hosts as well as SNMP devices: the *CPU busy*, *Disk almost full* and *Memory almost full* readings work on both, and a reading can be any **Zabbix item** by its key (e.g. `service.info[nginx,state]` or `system.cpu.load[all,avg1]`). On the **Items** page, **+ Problem** on a row (shown when you point at it) turns that item into a reading, exactly as on an SNMP device's *All data*; items with a value map offer its names (*Up*, *Down*) to tick. Since a definition picks monitors by tag, one definition covers every host with the same template.
+**Problems on Zabbix data.** Problem definitions read Zabbix hosts as well as SNMP devices: the *CPU busy*, *Disk almost full* and *Memory almost full* readings work on both, and a reading can be any **Zabbix item** by its key (e.g. `service.info[nginx,state]` or `system.cpu.load[all,avg1]`). In a host's **All data**, **+ Problem** on a row (shown when you point at it) turns that item into a reading, exactly as on an SNMP device's *All data*; items with a value map offer its names (*Up*, *Down*) to tick. Since a definition picks monitors by tag, one definition covers every host with the same template.
 
 ## Add-on options
 
@@ -334,3 +343,7 @@ Undoing is an action too, so **Redo** puts it back. Logged are monitors (adding,
 ## Data
 
 Everything is stored in SQLite at `/data/upstream-kuma.db` and is included in Home Assistant backups. Heartbeats older than the retention period (Settings, default 90 days) are pruned every 6 hours.
+
+**History retention** (Settings → General) sets how long heartbeats are kept and how resource history (CPU, memory and disks on SNMP devices and Zabbix hosts) thins as it ages. Resource history is a curve: across, its age (0 to a year); up, how much detail is kept (100% is a value every minute, 50% one every 2 minutes, down to one value per 17 hours). To change it, press **Edit curve**: click the chart to add a point, drag points to shape it, double-click one to remove it (arrow keys move the focused one). While you edit, the saved curve stays drawn dashed, and red shows what it keeps that the new curve would thin or delete. **Cancel** puts the saved curve back. The shaded steps are what's actually kept, since detail halves in whole steps; the last point is when it's deleted. Thinned values are averages that keep their lowest and highest, which the history chart shades. The default keeps every minute for two days, then one value per 4 minutes at a week, per 16 minutes at a month, and deletes it after 90 days.
+
+Below the chart, an estimate adds up how big the database gets once it's full with today's monitors and intervals: heartbeats, and resource history with and without thinning. Thinning runs every hour and as soon as you save a new curve; saving one that keeps less than before asks first, since thinned history can't be brought back.

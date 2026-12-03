@@ -1,3 +1,4 @@
+import { DEFAULT_CURVE } from '../public/js/retention.js';
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'node:crypto';
 
@@ -297,12 +298,30 @@ export const MIGRATIONS = [
   );
   CREATE INDEX actions_at ON actions(at);
   `,
+  // v17: resource history (resources.js): what a monitor's Resources card
+  // showed (CPU, memory, disks, as % used), at most once a minute, as JSON
+  // {label: percent}. `span` is how long a row stands for: the check
+  // interval at first; thinning (engine #thin, public/js/retention.js)
+  // merges old rows into one per span, {label: [avg, min, max, n]}, timed
+  // at the span's middle.
+  `
+  CREATE TABLE resource_history (
+    monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+    time       INTEGER NOT NULL,
+    span       INTEGER NOT NULL DEFAULT 60000,
+    data       TEXT    NOT NULL
+  );
+  CREATE INDEX resource_history_monitor_time ON resource_history(monitor_id, time);
+  CREATE INDEX resource_history_time ON resource_history(time);
+  `,
 ];
 
 const TAG_COLS = 'id, name, color, icon, icon_updated_at AS iconV';
 
 export const DEFAULT_SETTINGS = {
   retentionDays: 90,
+  // how resource history thins with age (public/js/retention.js)
+  resourceHistory: DEFAULT_CURVE,
   // the address people open Upstream Kuma at, for links in alerts
   publicUrl: '',
 };
@@ -526,6 +545,58 @@ export class Store {
 
   clearMonitorData(id) {
     this.q('DELETE FROM monitor_data WHERE monitor_id = ?').run(id);
+  }
+
+  // ---- resource history ---------------------------------------------------
+
+  addResources(id, time, values, span = 60000) {
+    this.q('INSERT INTO resource_history (monitor_id, time, span, data) VALUES (?, ?, ?, ?)').run(id, time, span, JSON.stringify(values));
+  }
+
+  // One resource (`key`, its label) of one monitor from `from` to `to`,
+  // averaged per `bucket` ms: [{ time (the bucket's middle), value, min, max,
+  // span (the longest a row in it stood for, at least the bucket) }]. A value
+  // is a number, or [avg, min, max, n] once thinned.
+  resourceHistory(id, key, from, to, bucket) {
+    // % works in integers (a bound number may arrive as a REAL, and / wouldn't)
+    return this.q(`SELECT r.time - (r.time % ?) + ? AS time,
+        round(sum(CASE j.type WHEN 'array' THEN json_extract(j.value, '$[0]') * json_extract(j.value, '$[3]') ELSE j.value END)
+          / sum(CASE j.type WHEN 'array' THEN json_extract(j.value, '$[3]') ELSE 1 END), 1) AS value,
+        round(min(CASE j.type WHEN 'array' THEN json_extract(j.value, '$[1]') ELSE j.value END), 1) AS min,
+        round(max(CASE j.type WHEN 'array' THEN json_extract(j.value, '$[2]') ELSE j.value END), 1) AS max,
+        max(max(r.span), ?) AS span
+      FROM resource_history r, json_each(r.data) j
+      WHERE r.monitor_id = ? AND r.time >= ? AND r.time <= ? AND j.key = ?
+      GROUP BY r.time - (r.time % ?) ORDER BY 1`).all(bucket, Math.floor(bucket / 2), bucket, id, from, to, key, bucket);
+  }
+
+  // Rows from `from` to `to` standing for less than `span` (to thin them).
+  resourceRowsFiner(from, to, span) {
+    return this.q('SELECT rowid AS rowid, monitor_id AS monitorId, time, span, data FROM resource_history WHERE time >= ? AND time < ? AND span < ?').all(from, to, span);
+  }
+
+  // Replace rows (`rowids`) with merged ones ({ monitorId, time, span, data }).
+  replaceResourceRows(rowids, rows) {
+    this.tx(() => {
+      const del = this.q('DELETE FROM resource_history WHERE rowid = ?');
+      for (const id of rowids) del.run(id);
+      for (const r of rows) this.addResources(r.monitorId, r.time, r.data, r.span);
+    });
+  }
+
+  // For the storage estimate: the newest rows' average size, labels per row,
+  // and the newest heartbeats' message length.
+  historySample() {
+    const res = this.q(`SELECT avg(length(data)) AS bytes, avg((SELECT count(*) FROM json_each(data))) AS labels
+      FROM (SELECT data FROM resource_history WHERE data NOT LIKE '%[%' ORDER BY rowid DESC LIMIT 500)`).get();
+    const beats = this.q('SELECT avg(length(msg)) AS bytes FROM (SELECT msg FROM heartbeats ORDER BY id DESC LIMIT 500)').get();
+    const { page_count: pages } = this.q('PRAGMA page_count').get();
+    const { page_size: size } = this.q('PRAGMA page_size').get();
+    return { resourceBytes: res.bytes, resourceLabels: res.labels, beatMsgBytes: beats.bytes, dbBytes: pages * size };
+  }
+
+  pruneResources(before, limit = -1) {
+    return this.q('DELETE FROM resource_history WHERE rowid IN (SELECT rowid FROM resource_history WHERE time < ? LIMIT ?)').run(before, limit).changes;
   }
 
   // ---- hierarchy edges ----------------------------------------------------

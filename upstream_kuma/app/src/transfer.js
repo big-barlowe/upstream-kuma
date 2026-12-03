@@ -6,7 +6,6 @@ import { MONITOR_TYPES } from './checkers/index.js';
 import { decodeDataUrl } from './icons.js';
 import { parseCsv, toCsv } from './csv.js';
 import { normalizeMonitor, normalizeTag, TAG_COLORS } from './validate.js';
-import { DOWN_SEVERITIES } from './zabbix.js';
 import { haServers } from './checkers/homeassistant.js';
 
 const SEP = '|';
@@ -57,8 +56,7 @@ export const CSV_COLUMNS = [
   { name: 'zabbix_server', config: 'server', types: ['zabbix'], help: 'The Zabbix server, by its name in Settings → Sources. Blank = the only one there is.' },
   { name: 'zabbix_host', config: 'host', types: ['zabbix'], help: 'The host’s name in Zabbix (its technical name, not the visible one). Blank, with no zabbix_host_id = the Zabbix server itself (up while its API answers).' },
   { name: 'zabbix_host_id', config: 'hostId', types: ['zabbix'], help: 'The host’s id in Zabbix. Optional: it is tried first, then zabbix_host (so an export still finds its hosts in a rebuilt Zabbix).' },
-  { name: 'zabbix_availability', config: 'availability', types: ['zabbix'], kind: 'bool', def: 'true', help: 'true = down when Zabbix can’t reach the host.' },
-  { name: 'zabbix_severity', config: 'severity', types: ['zabbix'], values: DOWN_SEVERITIES, def: 'none', help: 'Down while the host has an open problem at least this bad; none (the default) = never, only when Zabbix can’t reach it.' },
+  { name: 'zabbix_items', config: 'items', types: ['zabbix'], kind: 'list', help: 'Items shown on the host’s page, by key, separated by |, e.g. system.cpu.load[all,avg1] | vfs.fs.size[/,pfree].' },
   { name: 'push_token', types: ['push'], help: 'The secret in the push URL. Keep it to keep the URL the same on another install; blank = generate a new one.' },
 ];
 const COLUMN = new Map(CSV_COLUMNS.map((c) => [c.name, c]));
@@ -178,6 +176,7 @@ export function importCsv(store, text, { mode = 'add', dryRun = false } = {}) {
   const cols = header.cells.map((h) => h.trim().toLowerCase().replace(/[\s-]+/g, '_'));
   cols.forEach((c, i) => {
     if (c === 'notifications') warn(header.line, 'The "notifications" column is ignored: alerts now go out by notification rules (Notifications), which pick monitors by tag');
+    else if (c === 'zabbix_availability' || c === 'zabbix_severity') warn(header.line, `The "${c}" column is ignored: when a Zabbix host is down is now set on its Zabbix server (Settings → Sources), for all its hosts`);
     else if (c && !COLUMN.has(c)) warn(header.line, `Unknown column "${header.cells[i]}" is ignored`);
     if (c && cols.indexOf(c) !== i) error(header.line, `The "${c}" column appears twice`);
   });

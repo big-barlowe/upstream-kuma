@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.28.0
+
+- **When a Zabbix host is down is now its server's rule**, set once for all its hosts with **Edit** on the server in Settings → Sources, and shown on the server's row, on each host's page and in its settings. (It used to be chosen per host when adding them, and couldn't be seen or changed afterwards.)
+- **Down while it has a problem tagged `scope:availability`** (new, on by default). Zabbix's own templates put that tag on the triggers that mean a host is gone, such as *Unavailable by ICMP ping* and *Zabbix agent is not available*, so a host Zabbix checks by ping or with an active agent now goes down too. Before, only hosts with a passive interface Zabbix couldn't reach did; the others showed *Unknown* and stayed up. Another tag can be given, or none.
+- *When Zabbix can't reach its interfaces* and *while it has a problem of* a severity stay as the rule's other two choices. Updating takes each server's rule from what most of its hosts had, plus the tag.
+- **Problem definitions have their own page**, Settings → Problem definitions, above Notifications (which keeps rules and channels). **+ Problem** on a value, the monitor page's *Problem definitions* link and old links go there.
+- **New problem definition → Custom** (was *Blank SNMP value*): an empty definition that reads whatever you choose, an SNMP value, a Zabbix item, CPU, memory or the fullest disk. With only Zabbix monitors to read, it starts with a Zabbix item. Value definitions are labelled *Value check* (was *SNMP value*).
+- **Values a problem definition reads show on the monitor's page**, under **Values** beside the ones added with **+ Page**, with the definition's name and whether its problem is open: an SNMP value by its OID, a Zabbix item by its key.
+- **+ Page for Zabbix items.** In a Zabbix host's *All data* (what was its Items page), **+ Page** shows an item on the host's page under **Values** (and **Remove** there takes it off), as SNMP values already could.
+- **All data is on the Values card.** A monitor's page always has a **Values** card, for SNMP devices and Zabbix hosts alike, with **All data** in its corner (a Zabbix host's shows how many items it has); it used to be on the Device card (SNMP) and called *Items* on the host card (Zabbix).
+- **Resource history.** CPU, memory and each disk on a monitor's **Resources** card (SNMP devices and Zabbix hosts) are now kept over time, once a minute, thinning with age (see History retention below). Click one to drop a chart down under the card: % used, zoomable and movable like the response time chart, with 1h/24h/7d/30d, the lowest and highest of each stretch shaded when zoomed out. History starts with this version.
+- **History retention** (Settings → General): how long heartbeats are kept, and a curve you shape (with **Edit curve**, the saved one shown dashed and what you'd lose in red) for how resource history thins with age (every minute for the newest, then coarser averages that keep their lowest and highest, then deleted), with an estimate of the database's size once it's full for your monitors. The default keeps two days in full and ends at 90 days, about 2 MB per monitor instead of 17.
+- **CSV**: `zabbix_items` lists a Zabbix host's pinned items. `zabbix_availability` and `zabbix_severity` are gone (a 0.27 file's are ignored with a warning).
+
 ## 0.27.1
 
 - **Fixed: Settings → Sources repeated a source's kind after its name** when the name was the kind itself ("Zabbix  Zabbix", "Home Assistant  Home Assistant", the names the forms suggest). The kind now shows only when the name doesn't already say it.

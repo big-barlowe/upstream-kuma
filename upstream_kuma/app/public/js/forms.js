@@ -36,24 +36,8 @@ export const TYPE_FIELDS = {
     { key: 'host', label: 'Server address', placeholder: 'mc.example.net', required: true, help: 'What you type into Minecraft. Its SRV record is followed automatically.' },
     { key: 'port', label: 'Port (optional)', type: 'number', placeholder: '25565', help: 'Leave blank to use the SRV record (or 25565 without one). Setting a port skips the SRV lookup, as it does in the game.' },
   ],
-  zabbix: [
-    { key: 'availability', label: 'Down when Zabbix can’t reach it (its agent, SNMP or other interfaces stop answering)', type: 'checkbox', def: true },
-    {
-      key: 'severity',
-      label: 'Down while it has an open problem of',
-      type: 'select',
-      def: 'none',
-      options: [
-        { value: 'none', label: 'Never (problems alone don’t make it down)' },
-        { value: 'disaster', label: 'Disaster' },
-        { value: 'high', label: 'High or Disaster' },
-        { value: 'average', label: 'Average or worse' },
-        { value: 'warning', label: 'Warning or worse' },
-        { value: 'information', label: 'Information or worse' },
-      ],
-      help: 'Lesser problems still show on its page, and problem definitions can read any of its items.',
-    },
-  ],
+  // server and host are zabbixFields() (zabbix.js); when it's down is its server's rule
+  zabbix: [],
   snmp: [
     { key: 'host', label: 'Host', placeholder: '192.168.1.2', required: true },
     { key: 'port', label: 'Port (optional)', type: 'number', placeholder: '161' },

@@ -11,7 +11,9 @@ import { isOid } from './snmp.js';
 import { buildLibrary, mibLibrary, parseMib, setMibLibrary, splitModules } from './mib.js';
 import { parseTagExpr, renameInExpr } from '../public/js/filter.js';
 import { normalizeValueProblem, inScope, READABLE, SEVERITIES } from './problems.js';
-import { ZabbixHub, setZabbixHub, newServerId, apiUrl, DOWN_SEVERITIES } from './zabbix.js';
+import { ZabbixHub, setZabbixHub, newServerId, apiUrl, normalizeDown, DOWN_DEFAULT } from './zabbix.js';
+import { RESOURCE_EVERY } from './resources.js';
+import { normalizeCurve, MAX_DAYS } from '../public/js/retention.js';
 import { haBase, haLookup, haRequest, haServers, haTest, newHaId, setHaServers } from './checkers/homeassistant.js';
 import { ACTION_DAYS, attachBlobs, captureState, describeChanges, diffStates, fieldLabel, keepBlobs, keysOf, ref, summaryParts, summaryText, undoChanges } from './actions.js';
 import { PASSWORD_MIN, SESSION_COOKIE, clearCookie, cookie, hashPassword, parseCookies, publicUser, randomToken, scopeView, sha256, verifyPassword } from './auth.js';
@@ -25,13 +27,17 @@ const actor = (who) => (who && who.via !== 'open' ? who.user?.username || null :
 
 // What the bulk edit may set besides type settings.
 const BULK_KEYS = ['interval', 'retries', 'retryInterval', 'timeout', 'resendInterval', 'parentMode', 'active'];
-const checkedConfig = (config) => JSON.stringify(Object.fromEntries(Object.entries(config ?? {}).filter(([k]) => !DISPLAY_KEYS.includes(k))));
+// Display settings per type (how its data is shown; changing them never
+// clears the snapshot): SNMP's, and a Zabbix host's pinned items.
+const ZABBIX_DISPLAY_KEYS = ['items'];
+const displayKeys = (m) => (m.type === 'snmp' ? DISPLAY_KEYS : m.type === 'zabbix' ? ZABBIX_DISPLAY_KEYS : null);
+const checkedConfig = (config) => JSON.stringify(Object.fromEntries(Object.entries(config ?? {}).filter(([k]) => !DISPLAY_KEYS.includes(k) && !ZABBIX_DISPLAY_KEYS.includes(k))));
 const displayOf = (m) => ({
   oids: m.config?.oids ?? '',
   hide: m.config?.hide ?? [],
   card: m.config?.card ?? [],
   // a zabbix monitor without a host is the Zabbix server itself
-  ...(m.type === 'zabbix' ? { zabbixServer: !m.config?.hostId && !m.config?.host } : {}),
+  ...(m.type === 'zabbix' ? { zabbixServer: !m.config?.hostId && !m.config?.host, items: m.config?.items ?? [] } : {}),
 });
 import fs from 'node:fs';
 
@@ -105,6 +111,31 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   // Zabbix servers (settings key `zabbix`); zabbix monitors' checks use them.
   const zabbixServers = () => store.getSetting('zabbix', { servers: [] }).servers ?? [];
   zabbix.setServers(zabbixServers());
+  // 0.27 set when a host is down per monitor (`availability`, `severity` in
+  // its config); since 0.28 it's the server's `down`. A server without one
+  // takes what most of its monitors had, plus the availability tag.
+  if (zabbixServers().some((s) => !s.down)) {
+    const monitors = store.listMonitors().filter((m) => m.type === 'zabbix' && (m.config?.hostId || m.config?.host));
+    const most = (list, def) => {
+      const n = new Map();
+      for (const v of list) n.set(v, (n.get(v) ?? 0) + 1);
+      return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? def;
+    };
+    const servers = zabbixServers().map((s) => {
+      if (s.down) return s;
+      const mine = monitors.filter((m) => zabbix.find(m.config.server)?.id === s.id).map((m) => m.config);
+      return {
+        ...s,
+        down: normalizeDown({
+          ...DOWN_DEFAULT,
+          interfaces: most(mine.map((c) => c.availability !== false && c.availability !== 'false'), true),
+          severity: most(mine.map((c) => c.severity || 'none'), 'none'),
+        }),
+      };
+    });
+    store.setSetting('zabbix', { servers });
+    zabbix.setServers(servers);
+  }
   setZabbixHub(zabbix);
   // Home Assistant instances added in Settings → Sources
   setHaServers(store.getSetting('homeassistant'));
@@ -433,6 +464,18 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return store.heartbeatsSince(m.id, now - hours * 3600000);
   }, 'view');
 
+  // One resource's history (?key= its label on the Resources card) for the
+  // chart under that card, averaged into at most ~2,000 points.
+  route('GET', '/api/monitors/:id/resources', ({ params, query, view }) => {
+    const m = seeMonitor(params.id, view());
+    if (!query.key) throw new HttpError(400, 'Which resource? Pass key=');
+    const now = Date.now();
+    const to = query.to == null || query.to === '' ? now : int(query.to, now, 0, now);
+    const from = Math.max(int(query.from, to - 86400000, 0, to), to - MAX_DAYS * 86400000);
+    const bucket = Math.max(RESOURCE_EVERY, Math.ceil((to - from) / 2000 / RESOURCE_EVERY) * RESOURCE_EVERY);
+    return store.resourceHistory(m.id, String(query.key), from, to, bucket);
+  }, 'view');
+
   // Images come from arbitrary sites, so make sure an SVG can never run
   // script in this origin, even if someone opens the URL directly.
   route('GET', '/api/monitors/:id/icon', ({ params, view }) => {
@@ -451,17 +494,21 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     return { at: null, data: null, ...store.getMonitorData(m.id), display: displayOf(m) };
   }, 'view');
 
-  // Change how an SNMP monitor's data is shown: any of { oids, hide, card }.
-  // The monitor is checked again so its card text follows.
-  route('PUT', '/api/monitors/:id/snmp-display', ({ params, body }) => {
+  // Change how a monitor's data is shown: SNMP's { oids, hide, card }, a
+  // Zabbix host's { items } (pinned item keys). The monitor is checked again
+  // so its card text follows. (snmp-display is the old address.)
+  const putDisplay = ({ params, body }) => {
     const m = monitorOr404(params.id);
-    if (m.type !== 'snmp') throw new HttpError(400, 'Not an SNMP monitor');
+    const keys = displayKeys(m);
+    if (!keys) throw new HttpError(400, 'This kind of monitor has no data to arrange');
     const config = { ...m.config };
-    for (const key of DISPLAY_KEYS) if (body?.[key] !== undefined) config[key] = body[key];
+    for (const key of keys) if (body?.[key] !== undefined) config[key] = body[key];
     store.updateMonitor(m.id, normalizeMonitor({ config }, m));
     engine.reload([m.id]);
     return displayOf(store.getMonitor(m.id));
-  });
+  };
+  route('PUT', '/api/monitors/:id/display', putDisplay);
+  route('PUT', '/api/monitors/:id/snmp-display', putDisplay);
 
   // A page of everything the device reports, for the "All data" view.
   route('GET', '/api/monitors/:id/snmp/walk', async ({ params, query, view }) => {
@@ -1021,8 +1068,32 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const old = store.getSettings();
     const publicUrl = String(body.publicUrl ?? old.publicUrl ?? '').trim().replace(/\/+$/, '').slice(0, 500);
     if (publicUrl && !/^https?:\/\/[^\s/]+/.test(publicUrl)) throw new HttpError(400, 'The address must start with https:// (or http://)');
-    store.setSettings({ retentionDays: int(body.retentionDays ?? old.retentionDays, 90, 1, 3650), publicUrl });
+    let resourceHistory = old.resourceHistory;
+    if (body.resourceHistory != null) {
+      try {
+        resourceHistory = normalizeCurve(body.resourceHistory);
+      } catch (err) {
+        throw new HttpError(400, err.message);
+      }
+    }
+    store.setSettings({ retentionDays: int(body.retentionDays ?? old.retentionDays, 90, 1, 3650), publicUrl, resourceHistory });
+    // a new curve: thin (or delete) what it no longer keeps, all of it
+    if (JSON.stringify(resourceHistory) !== JSON.stringify(old.resourceHistory)) engine.rethin();
     return store.getSettings();
+  });
+
+  // What the History retention card estimates from: how many values this
+  // deployment makes a day, and how big a row is here.
+  route('GET', '/api/settings/history', () => {
+    const sample = store.historySample();
+    const active = store.listMonitors().filter((m) => m.active && m.type !== 'group');
+    return {
+      // minutes between values, per monitor that keeps resource history
+      resourceIntervals: active.filter((m) => (m.type === 'snmp' || (m.type === 'zabbix' && (m.config?.hostId || m.config?.host)))).map((m) => Math.max(1, m.interval / 60)),
+      beatsPerDay: active.reduce((n, m) => n + 86400 / Math.max(1, m.interval), 0),
+      monitors: active.length,
+      ...sample,
+    };
   });
 
   // ---- push monitors (external services call this) -------------------------
@@ -1629,8 +1700,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   const serverOr404 = (id) => zabbixServers().find((s) => s.id === id) ?? (() => { throw new HttpError(404, 'Zabbix server not found'); })();
   const zabbixMonitorsOf = (sid) => store.listMonitors().filter((m) => m.type === 'zabbix' && zabbix.find(m.config?.server)?.id === sid);
   const zabbixView = () => ({
-    servers: zabbixServers().map(({ token, ...x }) => ({ ...x, hasToken: Boolean(token), monitors: zabbixMonitorsOf(x.id).length })),
-    severities: DOWN_SEVERITIES,
+    servers: zabbixServers().map(({ token, ...x }) => ({ ...x, down: normalizeDown(x.down), hasToken: Boolean(token), monitors: zabbixMonitorsOf(x.id).length })),
   });
   const zabbixFail = (err) => { throw new HttpError(502, err.message); };
 
@@ -1643,6 +1713,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       url: String(body.url ?? old?.url ?? '').trim().replace(/\/+$/, '').slice(0, 500),
       token: body.token ? String(body.token).trim().slice(0, 500) : old?.token ?? '',
       ignoreTls: Boolean(body.ignoreTls ?? old?.ignoreTls),
+      down: normalizeDown(body.down ?? old?.down ?? DOWN_DEFAULT),
     };
     if (!next.name) throw new HttpError(400, 'Give the server a name');
     if (zabbixServers().some((x) => x.id !== next.id && x.name.toLowerCase() === next.name.toLowerCase())) throw new HttpError(400, 'Another Zabbix server has that name');
@@ -1878,8 +1949,8 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
 
   // Hosts become monitors: { server, hostIds, parentId (a monitor, 'new' =
   // a new monitor for the server itself, or none), groupTags (tag each with
-  // its host groups), availability, severity, interval, timeout }. Hosts
-  // already shown by a monitor are skipped.
+  // its host groups), interval, timeout }. Hosts already shown by a monitor
+  // are skipped. When they're down is the server's rule.
   route('POST', '/api/zabbix/import', async ({ body, who }) => {
     const sv = serverOr404(body.server);
     const list = await zabbix.hosts(sv.id).catch(zabbixFail);
@@ -1888,7 +1959,6 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     if (!hosts.length) throw new HttpError(400, 'Pick at least one host');
     const groupName = new Map(list.groups.map((g) => [g.id, g.name]));
     const have = new Set(zabbixMonitorsOf(sv.id).flatMap((m) => [`id:${m.config.hostId}`, `host:${m.config.host}`]));
-    const severity = DOWN_SEVERITIES.includes(body.severity) ? body.severity : 'none';
     const common = { type: 'zabbix', interval: body.interval, timeout: body.timeout ?? 30, retries: body.retries };
     if (body.parentId != null && body.parentId !== 'new') monitorOr404(body.parentId);
     const res = record(who, () => store.tx(() => {
@@ -1922,7 +1992,7 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
         const id = store.createMonitor(normalizeMonitor({
           ...common,
           name: x.name,
-          config: { server: sv.id, hostId: x.id, host: x.host, availability: body.availability !== false, severity },
+          config: { server: sv.id, hostId: x.id, host: x.host },
         }));
         if (parentId) store.setParents(id, [parentId]);
         if (body.groupTags) store.setMonitorTags(id, [...new Set(x.groupIds.map(tagOf).filter(Boolean))]);

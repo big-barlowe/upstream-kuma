@@ -5,7 +5,7 @@
 // entities or Zabbix hosts.
 import { h, api, fill, toast, confirmDialog } from './util.js';
 import { blobMark } from './icons.js';
-import { zabbixServerForm, zabbixHostPicker } from './zabbix.js';
+import { zabbixServerForm, zabbixHostPicker, downText } from './zabbix.js';
 import { haEntityPicker } from './homeassistant.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -196,7 +196,7 @@ export function renderSources(box, { state, navigate }) {
       kind: 'zabbix',
       name: s.name,
       what: 'Zabbix',
-      lines: [h('span', { class: 'mono' }, s.url), `${plural(s.monitors, 'monitor')} read from it${s.ignoreTls ? ' · certificate not checked' : ''}`],
+      lines: [h('span', { class: 'mono' }, s.url), `${plural(s.monitors, 'monitor')} read from it${s.ignoreTls ? ' · certificate not checked' : ''}`, downText(s.down)],
       actions: [
         button('Edit', open(`zabbix:${s.id}`)),
         button('Disconnect', disconnect(s.name, 'Upstream Kuma forgets its address and token. Zabbix itself is not touched.', `zabbix/servers/${s.id}`, (r) => {

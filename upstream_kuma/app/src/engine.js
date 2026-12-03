@@ -5,6 +5,8 @@ import { matchRules, SEVERITIES } from '../public/js/rules.js';
 import { evaluate, inScope, probeOids, READABLE } from './problems.js';
 import { zabbixHub } from './zabbix.js';
 import { haLookup } from './checkers/homeassistant.js';
+import { resourceValues, RESOURCE_EVERY } from './resources.js';
+import { DAY, bands, endDay, normalizeCurve, DEFAULT_CURVE } from '../public/js/retention.js';
 
 const BEAT_BUFFER = 60;
 // When a child fails we re-probe its parents, unless they were checked
@@ -80,9 +82,12 @@ export class Engine {
     this.version = 1;
     this.pending = new Set();
     this.pruneTimer = null;
+    this.thinTimer = null;
+    this.thinnedAt = null; // when #thin last ran: later runs only look at what aged since
     // Value problems: `${problemId}:${monitorId}` -> { problemId, monitorId,
     // state: 'open' | 'ok' | 'unknown', since, value, hits }. Loaded once.
     this.pstate = null;
+    this.resourcesAt = new Map(); // monitor id -> when its resources were last kept
     // check slots: per pool, how many run and who waits (urgent ones first)
     this.pools = Object.fromEntries(Object.entries(concurrency).map(([k, max]) => [k, { max, running: 0, urgent: [], normal: [] }]));
     this.jitter = jitter;
@@ -100,12 +105,14 @@ export class Engine {
       if (ids) await Promise.all(ids.map((id) => this.check(id)));
     }
     this.#prune();
+    this.#track(this.thinResources({ full: true }).finally(() => this.#scheduleThin()));
   }
 
   stop() {
     this.stopped = true;
     for (const rt of this.runtime.values()) this.cancel(rt.timer);
     this.cancel(this.pruneTimer);
+    this.cancel(this.thinTimer);
   }
 
   // Wait for fire-and-forget work (cascades, notifications). Used by tests.
@@ -364,7 +371,10 @@ export class Engine {
       if (!this.monitors.has(id) || !this.monitors.get(id).active) return;
       // What the check collected (SNMP), kept as the monitor's latest snapshot;
       // a failed check leaves the last one in place.
-      if (result.data) this.store.setMonitorData(id, result.data, this.now());
+      if (result.data) {
+        this.store.setMonitorData(id, result.data, this.now());
+        this.#keepResources(m, result.data);
+      }
       // A parent may have gone down while we were waiting on the network.
       if (!this.gateOpen(id)) {
         this.#setBlocked(id);
@@ -932,6 +942,80 @@ export class Engine {
     return { version: this.version, monitors, open: this.openProblems() };
   }
 
+  // The Resources card's values, for its charts: at most once a minute
+  // (a little less, so a check every minute with jitter isn't skipped).
+  #keepResources(m, data) {
+    const now = this.now();
+    if (now - (this.resourcesAt.get(m.id) ?? 0) < RESOURCE_EVERY * 0.9) return;
+    const values = resourceValues(m.type, data);
+    if (!values) return;
+    this.resourcesAt.set(m.id, now);
+    this.store.addResources(m.id, now, values, Math.max(RESOURCE_EVERY, m.interval * 1000));
+  }
+
+  // Settings saved a new curve: thin everything to it, in the background.
+  rethin() {
+    return this.#track(this.thinResources({ full: true }));
+  }
+
+  #scheduleThin() {
+    if (this.stopped) return;
+    this.thinTimer = this.schedule(() => this.#track(this.thinResources().finally(() => this.#scheduleThin())), 3600 * 1000);
+  }
+
+  // Thin resource history to the settings' curve (retention.js): delete
+  // what's past its end, and merge rows into one per band's span once they
+  // are old enough for it (whole spans only), keeping average, lowest,
+  // highest and how many values. Later runs only look at what has aged into
+  // a band since the last; `full` (startup, a new curve) looks at all of it.
+  // In 6-hour slices with a breath between, like the prune.
+  async thinResources({ full = false } = {}) {
+    let curve;
+    try {
+      curve = normalizeCurve(this.store.getSettings().resourceHistory);
+    } catch {
+      curve = DEFAULT_CURVE;
+    }
+    const now = this.now();
+    const since = full ? null : this.thinnedAt;
+    this.thinnedAt = now;
+    const breathe = () => new Promise((resolve) => setImmediate(resolve));
+    let gone = 0;
+    for (let k = PRUNE_BATCH; k === PRUNE_BATCH; gone += k) {
+      if (this.stopped) return;
+      k = this.store.pruneResources(now - endDay(curve) * DAY, PRUNE_BATCH);
+      if (k === PRUNE_BATCH) await breathe();
+    }
+    let merged = 0;
+    const SLICE = 6 * 3600000;
+    for (const b of bands(curve)) {
+      const span = b.minutes * 60000;
+      if (b.minutes <= 1) continue;
+      const hi = now - b.from * DAY - ((now - b.from * DAY) % span); // whole spans old enough
+      let lo = now - b.to * DAY;
+      if (since != null) lo = Math.max(lo, since - b.from * DAY - 2 * span);
+      lo -= lo % span;
+      for (let a = lo; a < hi; a += SLICE) {
+        if (this.stopped) return;
+        const z = Math.min(hi, a + SLICE);
+        const rows = this.store.resourceRowsFiner(a, z, span);
+        if (!rows.length) continue;
+        const groups = new Map();
+        for (const r of rows) {
+          const key = `${r.monitorId}:${r.time - (r.time % span)}`;
+          let g = groups.get(key);
+          if (!g) groups.set(key, g = { monitorId: r.monitorId, time: r.time - (r.time % span) + span / 2, span, rows: [] });
+          g.rows.push(r);
+        }
+        const out = [...groups.values()].map((g) => ({ ...g, data: mergeResources(g.rows.map((r) => JSON.parse(r.data))) }));
+        this.store.replaceResourceRows(rows.map((r) => r.rowid), out);
+        merged += rows.length - out.length;
+        await breathe();
+      }
+    }
+    if (gone || merged) log.info(`Resource history: thinned ${merged} values${gone ? `, deleted ${gone} older than ${endDay(curve)} days` : ''}`);
+  }
+
   #prune() {
     // In batches, letting checks and requests in between: one DELETE of a
     // day's beats held the whole server up.
@@ -945,9 +1029,29 @@ export class Engine {
         k = this.store.pruneHeartbeats(before, PRUNE_BATCH);
         if (k === PRUNE_BATCH) await new Promise((resolve) => setImmediate(resolve));
       }
+      for (let k = PRUNE_BATCH; k === PRUNE_BATCH;) {
+        if (this.stopped) return;
+        k = this.store.pruneResources(before, PRUNE_BATCH);
+        if (k === PRUNE_BATCH) await new Promise((resolve) => setImmediate(resolve));
+      }
       this.store.pruneAlerts(before);
       if (n) log.info(`Pruned ${n} heartbeats older than ${retentionDays} days`);
     };
     this.#track(run());
   }
+}
+
+// Rows of resource values ({label: number | [avg, min, max, n]}) as one.
+export function mergeResources(list) {
+  const acc = new Map();
+  for (const data of list) {
+    for (const [label, v] of Object.entries(data)) {
+      const [avg, min, max, n] = Array.isArray(v) ? v : [v, v, v, 1];
+      const a = acc.get(label);
+      if (!a) acc.set(label, { sum: avg * n, min, max, n });
+      else Object.assign(a, { sum: a.sum + avg * n, min: Math.min(a.min, min), max: Math.max(a.max, max), n: a.n + n });
+    }
+  }
+  const r2 = (x) => Math.round(x * 100) / 100;
+  return Object.fromEntries([...acc].map(([label, a]) => [label, [r2(a.sum / a.n), a.min, a.max, a.n]]));
 }

@@ -16,9 +16,39 @@ import { request as httpRequest } from './checkers/http.js';
 // Zabbix's severities, 0-5, and the names config and CSV use for them.
 export const SEVERITIES = ['notclassified', 'information', 'warning', 'average', 'high', 'disaster'];
 export const SEVERITY_LABEL = ['Not classified', 'Information', 'Warning', 'Average', 'High', 'Disaster'];
-// `severity` of a zabbix monitor: down while a problem at least this bad is
-// open ('none': problems never make it down).
+// A down rule's `severity`: down while a problem at least this bad is open
+// ('none': severity alone never makes a host down).
 export const DOWN_SEVERITIES = ['none', ...SEVERITIES.slice(1)];
+
+// When a host from a server counts as down: a server's `down`, set in
+// Settings → Sources for every host it has. Any one is enough:
+// - `tag`: an open problem with this tag ("scope:availability", which
+//   Zabbix's own templates put on triggers such as "Unavailable by ICMP
+//   ping" and "Zabbix agent is not available"; "scope" alone takes any
+//   value; blank = off);
+// - `interfaces`: Zabbix can't reach its main interfaces (passive agent,
+//   SNMP, IPMI, JMX; hosts with none of those are never "unreachable");
+// - `severity`: an open problem at least this bad.
+// Suppressed problems (maintenance) never count.
+export const DOWN_DEFAULT = { tag: 'scope:availability', interfaces: true, severity: 'none' };
+export function normalizeDown(d) {
+  const x = d && typeof d === 'object' ? d : {};
+  return {
+    tag: String(x.tag ?? DOWN_DEFAULT.tag).trim().replace(/\s*:\s*/, ':').slice(0, 200),
+    interfaces: x.interfaces !== false && x.interfaces !== 'false',
+    severity: DOWN_SEVERITIES.includes(x.severity) ? x.severity : 'none',
+  };
+}
+// A problem's tags ("tag:value" or "tag") against a rule's: "tag:value"
+// matches exactly, "tag" any value of it. Not case-sensitive.
+export function hasTag(tags, want) {
+  const w = String(want ?? '').toLowerCase();
+  if (!w) return false;
+  return (tags ?? []).some((t) => {
+    const x = String(t).toLowerCase();
+    return w.includes(':') ? x === w : x.split(':')[0] === w;
+  });
+}
 
 const BATCH_MS = 150;
 const ITEM_CHUNK = 25; // hosts per item.get

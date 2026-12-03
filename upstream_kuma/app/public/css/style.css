@@ -917,6 +917,57 @@ table.snmp-ifs, table.snmp-values { width: 100%; border-collapse: collapse; font
 .snmp-res-head { display: flex; justify-content: space-between; gap: 10px; font-size: 0.86rem; }
 .snmp-res-head > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .snmp-res .snmp-meter { width: 100%; height: 7px; }
+.snmp-res.res-link { cursor: pointer; margin: -6px -8px; padding: 6px 8px; border-radius: 8px; transition: background 0.15s; }
+.snmp-res.res-link:hover, .snmp-res.res-link:focus-visible { background: rgba(56, 189, 248, 0.08); outline: none; }
+.snmp-res.res-link.on { background: rgba(56, 189, 248, 0.14); box-shadow: inset 0 0 0 1px rgba(56, 189, 248, 0.35); }
+.res-history { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); display: grid; gap: 8px; }
+.res-history-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.res-history-head h3 { margin: 0; font-size: 0.95rem; font-weight: 600; margin-right: auto; }
+.res-history-x { font-size: 1rem; line-height: 1; }
+.res-history .chart-box { min-height: 180px; } /* the chart's height, so opening it doesn't jump twice */
+
+/* Settings → General → History retention (history.js) */
+.ret-section { display: grid; gap: 12px; }
+.ret-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ret-editor { display: grid; gap: 6px; margin-top: 6px; }
+.ret-chart { display: block; width: 100%; height: auto; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; background: rgba(4, 17, 31, 0.45); border: 1px solid var(--border); border-radius: 10px; }
+.ret-chart.dragging { cursor: grabbing; }
+.ret-chart.locked { cursor: default; }
+.ret-pin { fill: var(--water); }
+.ret-ghost-area { fill: none; stroke: rgba(226, 232, 240, 0.45); stroke-width: 1.2; stroke-dasharray: 4 3; }
+.ret-ghost-line { fill: none; stroke: rgba(226, 232, 240, 0.4); stroke-width: 1.5; stroke-dasharray: 5 4; }
+.ret-lost { fill: rgba(248, 113, 113, 0.32); stroke: none; }
+.ret-ctls { display: flex; gap: 8px; flex-wrap: wrap; }
+.ret-legend { display: flex; gap: 6px 18px; flex-wrap: wrap; color: var(--muted); }
+.ret-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.ret-key { display: inline-block; width: 18px; height: 10px; border-radius: 2px; }
+.ret-key.saved { border: 1.5px dashed rgba(226, 232, 240, 0.55); }
+.ret-key.lost { background: rgba(248, 113, 113, 0.45); }
+.ret-grid line { stroke: rgba(56, 189, 248, 0.1); }
+.ret-grid line.minor { stroke: rgba(56, 189, 248, 0.05); }
+.ret-grid line.v { stroke: rgba(56, 189, 248, 0.06); }
+.ret-grid text { fill: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; }
+.ret-area { fill: rgba(56, 189, 248, 0.16); stroke: rgba(56, 189, 248, 0.45); stroke-width: 1; }
+.ret-line { fill: none; stroke: var(--water); stroke-width: 2; stroke-linejoin: round; }
+.ret-end { stroke: var(--water); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: 0.7; }
+.ret-end-label { fill: var(--muted); font-size: 11px; }
+.ret-node { cursor: grab; outline: none; }
+.ret-node .hit { fill: transparent; }
+.ret-node .dot { fill: var(--panel-solid); stroke: var(--water); stroke-width: 2.5; transition: r 0.1s; }
+.ret-node:hover .dot, .ret-node.dragging .dot { fill: var(--water); }
+.ret-node:focus-visible .dot { stroke: var(--foam); stroke-width: 3; }
+.ret-node.first { cursor: ns-resize; }
+.ret-readout { min-height: 1.3em; }
+.ret-estimate { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid var(--border); border-radius: 10px; background: rgba(4, 17, 31, 0.35); }
+.ret-total { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ret-total strong { font-size: 1.25rem; }
+.ret-parts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; font-size: 0.88rem; }
+.ret-parts dt { color: var(--muted); }
+.ret-parts dd { margin: 0; }
+.ret-estimate p { margin: 0; }
+.percent-chart .range { fill: rgba(56, 189, 248, 0.12); }
+.percent-chart .dot-pt { fill: var(--water); }
+.chart-empty { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); pointer-events: none; text-align: center; }
 .snmp-values td:first-child { color: var(--muted); width: 30%; }
 .snmp-value { font-family: var(--mono); overflow-wrap: anywhere; }
 table.events { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
@@ -1433,6 +1484,11 @@ button.zbx-item-name:hover { color: var(--water); }
 .zbx-item .zbx-pick { opacity: 0; transition: opacity 0.12s; }
 .zbx-item:hover .zbx-pick, .zbx-item:focus-within .zbx-pick, .zbx-items-page.picking .zbx-pick { opacity: 1; }
 @media (hover: none) { .zbx-item .zbx-pick { opacity: 1; } }
+.zbx-item-ctls { white-space: nowrap; }
+.zbx-item-ctls .btn + .btn { margin-left: 6px; }
+.zbx-item .zbx-page.on { opacity: 1; color: var(--foam); background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.6); }
+/* a value a problem definition reads (Values on a monitor's page) */
+.snmp-values tr.value-read td:first-child a { color: inherit; }
 
 /* an item's history */
 .zbx-chart { margin: 4px 0 10px calc(1em + 4px); display: grid; gap: 6px; }
@@ -1483,6 +1539,13 @@ table.zbx-hosts { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 .zbx-add-row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; }
 .zbx-sev-field { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 6px; }
 .zbx-sev-field select { width: auto; }
+/* a Zabbix server's down rule (Settings → Sources) */
+.zbx-down { border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 14px 12px; margin: 0; display: grid; gap: 4px; }
+.zbx-down legend { padding: 0 6px; font-weight: 600; }
+.zbx-down small { color: var(--muted); margin: 0 0 6px 26px; }
+.zbx-down .zbx-sev-field { margin-top: 2px; padding-left: 26px; }
+.zbx-down .check { flex-wrap: wrap; }
+.zbx-tag-input { width: 14em; max-width: 100%; }
 .zbx-add-row .check { align-items: center; }
 .zbx-add-row input[type=number] { width: 90px; }
 

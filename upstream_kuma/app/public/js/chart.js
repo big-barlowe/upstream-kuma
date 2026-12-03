@@ -101,6 +101,19 @@ function timeTicks(start, end, msPerPx) {
   return [...out.values()];
 }
 
+// Time labels on round times, each with a faint line up to read it off.
+function timeGrid(grid, x, { start, end, W, H }) {
+  for (const tk of timeTicks(start, end, (end - start) / (W - M.l - M.r))) {
+    const tx = x(tk.t);
+    if (tx < M.l || tx > W - M.r) continue;
+    grid.append(svg('line', { class: 'vgrid', x1: tx, x2: tx, y1: M.t, y2: H - M.b, opacity: tk.line < 1 ? tk.line.toFixed(2) : null }));
+    // a label too near either end would run off the plot
+    if (tk.label > 0.02 && tx > M.l + 24 && tx < W - M.r - 24) {
+      grid.append(svg('text', { x: tx, y: H - 6, 'text-anchor': 'middle', opacity: tk.label < 1 ? tk.label.toFixed(2) : null }, tk.text));
+    }
+  }
+}
+
 /**
  * Response time from `start` to `end` (ms). One series, so no legend: the
  * card title names it. Down/blocked periods are shaded behind the line, and
@@ -127,16 +140,7 @@ export function responseChart(container, beats, { start, end }) {
       svg('text', { x: M.l - 8, y: y(v) + 4, 'text-anchor': 'end' }, `${v}`));
   }
   grid.append(svg('text', { x: 4, y: M.t + 4, class: 'unit' }, 'ms'));
-  // time labels on round times, each with a faint line up to read it off
-  for (const tk of timeTicks(start, end, (end - start) / (W - M.l - M.r))) {
-    const tx = x(tk.t);
-    if (tx < M.l || tx > W - M.r) continue;
-    grid.append(svg('line', { class: 'vgrid', x1: tx, x2: tx, y1: M.t, y2: H - M.b, opacity: tk.line < 1 ? tk.line.toFixed(2) : null }));
-    // a label too near either end would run off the plot
-    if (tk.label > 0.02 && tx > M.l + 24 && tx < W - M.r - 24) {
-      grid.append(svg('text', { x: tx, y: H - 6, 'text-anchor': 'middle', opacity: tk.label < 1 ? tk.label.toFixed(2) : null }, tk.text));
-    }
-  }
+  timeGrid(grid, x, { start, end, W, H });
 
   const bands = svg('g', { class: 'bands' });
   for (const p of pts) {
@@ -212,6 +216,94 @@ export function responseChart(container, beats, { start, end }) {
   fill(container, h('div', { class: 'chart-wrap' }, chart, tip, h('div', { class: 'chart-hint', 'aria-hidden': 'true' }, ZOOM_HINT)));
 }
 
+/**
+ * A resource's history (% used, 0–100) from `start` to `end`: points
+ * { time, value, min, max } (averages over a bucket; min–max shaded when a
+ * bucket holds several samples). The line breaks where samples are missing.
+ * Same axes, crosshair and tooltip as the response chart.
+ */
+export function percentChart(container, points, { start, end }) {
+  const W = chartWidth(container);
+  const H = 180;
+  const pts = points.filter((p) => p.time >= start && p.time <= end && p.value != null);
+  const x = (t) => M.l + ((t - start) / (end - start)) * (W - M.l - M.r);
+  const y = (v) => M.t + (1 - Math.min(100, Math.max(0, v)) / 100) * (H - M.t - M.b);
+
+  const grid = svg('g', { class: 'grid' });
+  for (let v = 0; v <= 100; v += 25) {
+    grid.append(
+      svg('line', { x1: M.l, x2: W - M.r, y1: y(v), y2: y(v) }),
+      svg('text', { x: M.l - 8, y: y(v) + 4, 'text-anchor': 'end' }, `${v}`));
+  }
+  grid.append(svg('text', { x: 4, y: M.t + 4, class: 'unit' }, '%'));
+  timeGrid(grid, x, { start, end, W, H });
+
+  // a gap of more than a couple of values (by how long each stands for:
+  // thinned history stands for longer) breaks the line
+  const segs = [];
+  for (const p of pts) {
+    const seg = segs[segs.length - 1];
+    const prev = seg?.[seg.length - 1];
+    if (prev && p.time - prev.time <= 2.5 * Math.max(prev.span ?? 60000, p.span ?? 60000)) seg.push(p);
+    else segs.push([p]);
+  }
+  const at = (p, v) => `${x(p.time).toFixed(1)},${y(v).toFixed(1)}`;
+  let line = '';
+  let area = '';
+  let band = '';
+  for (const seg of segs) {
+    line += 'M' + seg.map((p) => at(p, p.value)).join('L');
+    area += `M${x(seg[0].time).toFixed(1)},${y(0)}L` + seg.map((p) => at(p, p.value)).join('L') + `L${x(seg[seg.length - 1].time).toFixed(1)},${y(0)}Z`;
+    if (seg.some((p) => p.max > p.min)) band += 'M' + seg.map((p) => at(p, p.max ?? p.value)).join('L') + 'L' + [...seg].reverse().map((p) => at(p, p.min ?? p.value)).join('L') + 'Z';
+  }
+  // a single sample still shows, as a dot
+  const dots = segs.filter((seg) => seg.length === 1).map(([p]) => svg('circle', { class: 'dot-pt', cx: x(p.time), cy: y(p.value), r: 2.5 }));
+
+  const cross = svg('line', { class: 'crosshair', y1: M.t, y2: H - M.b, visibility: 'hidden' });
+  const marker = svg('circle', { class: 'marker', r: 4.5, visibility: 'hidden' });
+  const tip = h('div', { class: 'chart-tip', hidden: true });
+  const chart = svg('svg', { class: 'response-chart percent-chart', width: W, height: H, viewBox: `0 0 ${W} ${H}` },
+    svg('defs', {},
+      svg('linearGradient', { id: 'rt-fill', x1: 0, y1: 0, x2: 0, y2: 1 },
+        svg('stop', { offset: '0%', 'stop-color': 'var(--water)', 'stop-opacity': 0.35 }),
+        svg('stop', { offset: '100%', 'stop-color': 'var(--water)', 'stop-opacity': 0 }))),
+    grid,
+    svg('path', { class: 'area', d: area }),
+    band ? svg('path', { class: 'range', d: band }) : null,
+    svg('path', { class: 'line', d: line }),
+    dots,
+    cross, marker,
+    svg('rect', { class: 'hit', x: M.l, y: 0, width: W - M.l - M.r, height: H }));
+  const hit = chart.lastChild;
+  const hide = () => {
+    cross.setAttribute('visibility', 'hidden');
+    marker.setAttribute('visibility', 'hidden');
+    tip.hidden = true;
+  };
+  hit.addEventListener('pointerleave', hide);
+  hit.addEventListener('pointermove', (e) => {
+    if (!pts.length) return hide();
+    const rect = chart.getBoundingClientRect();
+    const t = start + ((((e.clientX - rect.left) / rect.width) * W - M.l) / (W - M.l - M.r)) * (end - start);
+    let best = pts[0];
+    for (const p of pts) if (Math.abs(p.time - t) < Math.abs(best.time - t)) best = p;
+    const bx = x(best.time);
+    for (const [k, v] of [['x1', bx], ['x2', bx], ['visibility', 'visible']]) cross.setAttribute(k, v);
+    for (const [k, v] of [['cx', bx], ['cy', y(best.value)], ['visibility', 'visible']]) marker.setAttribute(k, v);
+    const pct = (v) => `${Math.round(v * 10) / 10}%`;
+    fill(tip,
+      h('div', { class: 'tip-time' }, fmtTime(best.time)),
+      h('div', { class: 'tip-val' }, pct(best.value)),
+      best.max > best.min ? h('div', { class: 'tip-msg' }, `${pct(best.min)} – ${pct(best.max)} (average shown)`) : null);
+    tip.hidden = false;
+    tip.style.left = `${Math.min(rect.width - 170, Math.max(0, (bx / W) * rect.width + 12))}px`;
+  });
+
+  fill(container, h('div', { class: 'chart-wrap' }, chart, tip,
+    pts.length ? null : h('div', { class: 'chart-empty muted small' }, 'Nothing kept for this time yet. History starts when it is first read.'),
+    h('div', { class: 'chart-hint', 'aria-hidden': 'true' }, ZOOM_HINT)));
+}
+
 // ---- zooming ------------------------------------------------------------------
 // The chart as a map of time, like Flows: ctrl/⌘ + scroll (a trackpad pinch)
 // zooms around the pointer, dragging pans, and `setView` jumps (the 1h/24h/…
@@ -219,18 +311,21 @@ export function responseChart(container, beats, { start, end }) {
 // it. It loads the beats the view needs, with half a view to spare either
 // side, so small moves don't fetch.
 
-const SPAN = { min: 10 * 60000, max: 90 * 86400000 }; // 10 minutes to the 90 days kept
+const SPAN_MIN = 10 * 60000; // 10 minutes
+const SPAN_MAX = 90 * 86400000; // the 90 days heartbeats are kept by default
 
-// `load(from, to)`: the beats in that range (to null = until now), `onView(view)`
-// after every change. Returns { view, setView(view), refresh() }.
-export function zoomableChart(container, { view, load, onView = () => {} }) {
+// `load(from, to)`: the beats (or points) in that range (to null = until
+// now), `draw(container, data, {start, end})` (default the response chart),
+// `onView(view)` after every change. Returns { view, setView(view), refresh() }.
+export function zoomableChart(container, { view, load, onView = () => {}, draw: paint = responseChart, maxSpan = SPAN_MAX }) {
+  const SPAN = { min: SPAN_MIN, max: maxSpan };
   const st = { view: { ...view }, beats: [], have: null, timer: null, seq: 0 };
   const range = () => {
     const end = st.view.end ?? Date.now();
     return { start: end - st.view.span, end };
   };
   const draw = () => {
-    if (st.have) responseChart(container, st.beats, range());
+    if (st.have) paint(container, st.beats, range());
   };
   const fetchNow = async () => {
     const seq = ++st.seq;
@@ -339,6 +434,12 @@ export function zoomableChart(container, { view, load, onView = () => {} }) {
       return st.view;
     },
     setView: (v) => set(v, false),
+    // `load` reads something else now: fetch again, keeping what's drawn until it arrives
+    reload() {
+      st.have = null;
+      clearTimeout(st.timer);
+      fetchNow();
+    },
     // new beats: following now, fetch again; otherwise only redraw
     refresh() {
       if (st.view.end == null) fetchNow();

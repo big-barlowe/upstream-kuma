@@ -7,9 +7,10 @@ import { renderNotifications } from './notifications.js';
 import { tagPill, colorPicker, newTagDialog, matchIcon, matchToggle, tagExprEditor, TAG_MATCH, tagIconView } from './tags.js';
 import { parseTagExpr, exprName } from './filter.js';
 import { snmpSnapshot, snmpSummary, snmpSections, renderSnmpBrowser, mibLibraryCard } from './snmp.js';
+import { historySection } from './history.js';
 import { zabbixSnapshot, zabbixSummary, zabbixSections, renderZabbixItems } from './zabbix.js';
 import { renderSources } from './sources.js';
-import { monitorSeverity, unresolvedTable, sevBadge, SEVERITIES, monitoredData } from './problems.js';
+import { monitorSeverity, unresolvedTable, sevBadge, SEVERITIES, monitoredData, renderProblemDefinitions } from './problems.js';
 import { renderUsers, renderAccount } from './users.js';
 import { renderActions, refreshActions } from './actions.js';
 
@@ -1800,8 +1801,8 @@ async function renderDetail(id, isUpdate = false) {
   if (detailCache.id !== id) detailCache = { id, at: 0, uptime: null, events: [], chartKey: '', watch: null, watchKey: '' };
   const stale = Date.now() - detailCache.at > 15000 || !isUpdate;
 
-  let chartBox = main.querySelector('.detail .chart-box');
-  if (!chartBox || !isUpdate) chartBox = h('div', { class: 'chart-box' });
+  let chartBox = main.querySelector('.detail .rt-box');
+  if (!chartBox || !isUpdate) chartBox = h('div', { class: 'chart-box rt-box' });
   // The response chart zooms and pans (chart.js); the 1h…30d tabs are views
   // to jump to, lit while the chart shows exactly one of them.
   if (m.type !== 'group' && detailCache.zoom?.box !== chartBox) {
@@ -1893,16 +1894,19 @@ async function renderDetail(id, isUpdate = false) {
       },
       rerender: () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true),
       browseHref: `#/monitor/${id}/snmp`,
+      watch: detailCache.watch,
     }) : null,
 
     m.type === 'zabbix' ? zabbixSections(m, zabbixSnapshot(m.id, m.lastCheck, () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true)), {
       itemsHref: `#/monitor/${id}/items`,
+      watch: detailCache.watch,
+      rerender: () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true),
     }) : null,
 
     m.type === 'group' ? null : h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', null, 'Response time'),
-        h('div', { class: 'tabs chart-tabs', role: 'group', 'aria-label': 'Show the last' })),
+        h('div', { class: 'tabs chart-tabs rt-tabs', role: 'group', 'aria-label': 'Show the last' })),
       chartBox),
 
     h('section', { class: 'card' },
@@ -1954,7 +1958,7 @@ const CHART_PRESETS = [1, 24, 168, 720]; // hours
 
 // The tabs over the response chart: each jumps to the last N hours.
 function paintChartTabs() {
-  const box = document.querySelector('.detail .chart-tabs');
+  const box = document.querySelector('.detail .rt-tabs');
   const v = detailCache.zoom?.view;
   if (!box || !v) return;
   fill(box, CHART_PRESETS.map((hrs) => {
@@ -2235,7 +2239,8 @@ function tagIconDialog(t, onSaved) {
 const SETTINGS = [
   { id: 'general', admin: true, label: 'General', note: 'History, address, version', icon: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4', render: (box) => renderGeneral(box) },
   { id: 'sources', admin: true, label: 'Sources', note: 'Local, Home Assistant, Zabbix', icon: 'M19.1 18.1C14.7 21.1 10.6 20.1 8.3 19.6C5.1 18.8.4 14.6 4.9 8.4C10.8.2 17 5.9 17.6 6.4C18.3 7 23.8 14.9 19.1 18.1zM12 15.4a2.6 2.6 0 1 0 0-5.2 2.6 2.6 0 0 0 0 5.2z', render: (box) => renderSources(box, { state, navigate: go }) },
-  { id: 'notifications', admin: true, label: 'Notifications', note: 'Rules, channels, problem definitions', icon: 'M21 3 3 10.5l7 3 3 7.5zM10 13.5 21 3', render: (box) => renderNotifications(box, { state }) },
+  { id: 'problems', admin: true, label: 'Problem definitions', note: 'What counts as a problem', icon: 'M12 3.5 2.5 20h19zM12 10v4.5M12 17.5h.01', render: (box) => renderProblemDefinitions(box, { state }) },
+  { id: 'notifications', admin: true, label: 'Notifications', note: 'Rules and channels', icon: 'M21 3 3 10.5l7 3 3 7.5zM10 13.5 21 3', render: (box) => renderNotifications(box, { state }) },
   { id: 'tags', admin: true, label: 'Tags', note: 'Names, colours, icons', icon: 'M3.5 12.5V4h8.5l8.5 8.5-8 8zM8 7v3M6.5 8.5h3', render: (box) => renderTags(box) },
   { id: 'users', admin: true, label: 'Users', note: 'Accounts, what they see, SSO', icon: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c.5-3.5 3-5.5 6.5-5.5s6 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 6.5M18 14.8c2 .7 3.2 2.5 3.5 5.2', render: (box) => renderUsers(box, { state }) },
   { id: 'import', admin: true, label: 'Import & export', note: 'Monitors as a CSV file', icon: 'M12 3v11M7.5 9.5 12 14l4.5-4.5M4 15v4.5h16V15', render: (box) => fill(box, h('div', { class: 'stack' }, h('div', { class: 'page-head' }, h('h1', null, 'Import & export')), csvCard())) },
@@ -2268,25 +2273,29 @@ async function renderSettings(section) {
 }
 
 async function renderGeneral(box) {
-  const [settings, info] = await Promise.all([api('settings'), api('info')]);
-  const retention = h('input', { id: 's-ret', type: 'number', min: 1, value: settings.retentionDays });
+  const [settings, info, history] = await Promise.all([api('settings'), api('info'), api('settings/history')]);
+  const retention = historySection(settings, history);
   const publicUrl = h('input', { id: 's-url', type: 'url', value: settings.publicUrl ?? '', placeholder: 'https://uk.example.com', autocomplete: 'off', spellcheck: false });
   fill(box, h('div', { class: 'stack' },
     h('div', { class: 'page-head' }, h('h1', null, 'General')),
     h('form', {
       class: 'card form',
-      onsubmit: async (e) => {
+      onsubmit: (e) => {
         e.preventDefault();
-        try {
-          await api('settings', { method: 'PUT', body: { retentionDays: Number(retention.value), publicUrl: publicUrl.value } });
-          toast('Saved', 'success');
-        } catch (err) {
-          toast(err.message, 'error');
-        }
+        const save = async () => {
+          try {
+            await api('settings', { method: 'PUT', body: { ...retention.values(), publicUrl: publicUrl.value } });
+            toast('Saved', 'success');
+            renderGeneral(box);
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        };
+        if (retention.keepsLess()) confirmDialog('Thin resource history?', 'The new curve keeps less than the old one. Saving thins (or deletes) what is already kept to match it, and that can’t be undone.', 'Save and thin', save);
+        else save();
       },
     },
-    h('h3', null, 'Data'),
-    h('div', { class: 'field' }, h('label', { for: 's-ret' }, 'Keep heartbeat history for (days)'), retention),
+    retention.el,
     h('h3', null, 'Address'),
     h('div', { class: 'field' }, h('label', { for: 's-url' }, 'Public address (optional)'), publicUrl,
       h('small', null, `Where people open Upstream Kuma${info.addon ? ' directly (the add-on\'s port or your proxy), since the sidebar is Home Assistant\'s' : ''}. Alerts that can carry a link (Google Chat, the webhook) link to the monitor there.`)),

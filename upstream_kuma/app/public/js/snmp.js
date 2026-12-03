@@ -2,10 +2,11 @@
 // details panel (snmpSummary), the monitor's page (snmpSections) and the
 // "All data" browser (renderSnmpBrowser). How it is shown (extra OIDs,
 // hidden items, what its card in Flows says) is the monitor's `display`, saved
-// with PUT api/monitors/:id/snmp-display.
+// with PUT api/monitors/:id/display (Zabbix's pinned items too).
 import { api, h, fill, fmtAgo, toast, confirmDialog, session } from './util.js';
 import { oidName, oidGroup } from './snmp-names.js';
 import { pickValueDialog } from './problems.js';
+import { resourceToggle, resourcePanel } from './resources.js';
 
 export const CARD_MAX = 2;
 
@@ -36,7 +37,7 @@ export async function saveDisplay(id, patch, rerender) {
   if (snap) snap.display = { ...before, ...patch };
   rerender();
   try {
-    const display = await api(`monitors/${id}/snmp-display`, { method: 'PUT', body: patch });
+    const display = await api(`monitors/${id}/display`, { method: 'PUT', body: patch });
     if (snap) snap.display = display;
   } catch (err) {
     if (snap) snap.display = before;
@@ -152,6 +153,40 @@ export function snmpSummary(m, snap) {
 // ---- monitor page -----------------------------------------------------------
 
 // opts: { showAll, onToggleAll, editing, onToggleEdit, rerender, browseHref }
+// What problem definitions read on this monitor, from the monitor page's
+// GET api/monitors/:id/problems (`watch`): one entry per value (`ref`, an OID
+// or an item key), with the definitions reading it. `source`: 'oid' or 'item'.
+export function definitionReads(watch, source, refOf) {
+  const out = new Map();
+  for (const x of watch ?? []) {
+    const r = x.reading != null ? x.problem.readings[x.reading] : null;
+    if (r?.source !== source || !refOf(r)) continue;
+    const ref = refOf(r);
+    const had = out.get(ref);
+    if (had) {
+      had.defs.push(x.problem);
+      continue;
+    }
+    out.set(ref, {
+      ref,
+      reading: r.label ?? '',
+      value: x.state === 'unknown' ? h('span', { class: 'muted' }, 'can’t be read') : x.value || h('span', { class: 'muted' }, 'not read yet'),
+      open: x.state === 'open',
+      defs: [x.problem],
+    });
+  }
+  return [...out.values()];
+}
+// A value's name cell: the definitions reading it (linked for admins), and
+// under them which of their readings it is and whether the problem is open.
+export function definitionCell(x) {
+  return [
+    x.defs.map((p, i) => [i ? ', ' : '', session.admin ? h('a', { href: '#/settings/problems' }, p.name) : p.name]),
+    h('div', { class: 'muted small' }, 'problem definition', x.reading ? ` · ${x.reading} reading` : '',
+      x.open ? h('span', { class: `sev-text-${x.defs[0].severity}` }, ' · open') : null),
+  ];
+}
+
 export function snmpSections(m, snap, opts) {
   const d = snap?.data;
   const { editing } = opts;
@@ -196,7 +231,7 @@ export function snmpSections(m, snap, opts) {
   const device = h('section', { class: 'card' },
     head('Device',
       [h('span', { class: `muted small${old ? ' snmp-stale' : ''}` }, `${old ? 'last ' : ''}collected ${fmtAgo(snap.at)}`)],
-      [browse, customize]),
+      [customize]),
     editing ? h('div', { class: 'snmp-edit-note' },
       h('div', null, h('strong', null, 'Flows card: '), h('span', { class: 'snmp-card-preview' }, m.msg || '—')),
       h('div', { class: 'muted small' }, `Hide what you don’t need on this page, and pick up to ${CARD_MAX} values for the card with + Card. With none picked, the card shows the name and how many links are up. For more values, use All data.`)) : null,
@@ -256,26 +291,37 @@ export function snmpSections(m, snap, opts) {
   const resShown = res.filter((r) => keep(r.key));
   const resources = resShown.length && keep('section:resources') ? h('section', { class: `card${faded('section:resources')}` },
     sectionHead('resources', 'Resources'),
-    h('div', { class: 'snmp-res-grid' }, resShown.map((r) => h('div', { class: `snmp-res${faded(r.key)}` },
+    h('div', { class: 'snmp-res-grid' }, resShown.map((r) => h('div', editing ? { class: `snmp-res${faded(r.key)}` } : resourceToggle(`snmp-res${faded(r.key)}`, m.id, r.label, opts.rerender),
       h('div', { class: 'snmp-res-head' }, h('span', null, r.label), h('span', { class: 'muted small' }, r.detail)),
       meter(r.used / r.size),
-      ctls(hideBtn(r.key), r.card ? cardBtn(r.card) : null))))) : null;
+      ctls(hideBtn(r.key), r.card ? cardBtn(r.card) : null)))),
+    editing ? null : resourcePanel(m.id)) : null;
 
   const extra = parseExtra(display.oids);
   const removeValue = (oid) => save({
     oids: formatExtra(extra.filter((e) => e.oid !== oid)),
     card: display.card.filter((k) => k !== `value:${oid}`),
   });
-  const custom = d.custom?.length && keep('section:values') ? h('section', { class: `card${faded('section:values')}` },
-    sectionHead('values', 'Values'),
-    h('div', { class: 'table-scroll' }, h('table', { class: 'snmp-values' },
-      h('tbody', null, d.custom.map((c) => h('tr', null,
+  // values problem definitions read here (an OID reading), unless pinned already
+  const pinned = new Set((d.custom ?? []).map((c) => c.oid));
+  const read = definitionReads(opts.watch, 'oid', (r) => r.oid).filter((x) => !pinned.has(x.ref));
+  // Always shown (it holds All data), so it can't be hidden.
+  const custom = h('section', { class: 'card' },
+    head('Values', [], [browse]),
+    d.custom?.length || read.length ? h('div', { class: 'table-scroll' }, h('table', { class: 'snmp-values' },
+      h('tbody', null, (d.custom ?? []).map((c) => h('tr', null,
         h('td', null, c.label),
         h('td', { class: 'snmp-value' }, c.value == null ? h('span', { class: 'muted' }, c.type === 'error' ? 'error' : 'not available') : String(c.text ?? c.value)),
         h('td', { class: 'mono muted small' }, c.oid),
         editing ? h('td', { class: 'snmp-row-ctls' }, h('span', { class: 'snmp-ctls' },
           cardBtn(`value:${c.oid}`),
-          h('button', { class: 'snmp-ctl', title: 'Stop reading this value', onclick: () => removeValue(c.oid) }, 'Remove'))) : null)))))) : null;
+          h('button', { class: 'snmp-ctl', title: 'Stop reading this value', onclick: () => removeValue(c.oid) }, 'Remove'))) : null)),
+      read.map((x) => h('tr', { class: 'value-read' },
+        h('td', null, definitionCell(x)),
+        h('td', { class: 'snmp-value' }, x.value),
+        h('td', { class: 'mono muted small' }, x.ref),
+        editing ? h('td', { class: 'snmp-row-ctls muted small' }, 'read by its definition') : null)))))
+      : h('p', { class: 'muted small' }, session.admin ? 'Nothing pinned here yet. Open All data and use + Page on a value to show it here.' : 'Everything the device reports is under All data.'));
 
   return [device, interfaces, resources, custom];
 }

@@ -1,6 +1,6 @@
-// Problems: the Problems section of Settings → Notifications (the built-in
-// "Monitor down" and value problems, with ready-made ones to start from),
-// and the Unresolved table on the Alerts page. How a value problem is
+// Problems: Settings → Problem definitions (the built-in "Monitor down" and
+// value problems, with ready-made ones to start from), and the Unresolved
+// table on the Alerts page. How a value problem is
 // evaluated lives in src/problems.js.
 
 import { api, h, fill, toast, modal, confirmDialog, fmtAgo, fmtTime, storage, store } from './util.js';
@@ -88,7 +88,7 @@ export const PRESETS = [
     key: 'cpu',
     name: 'CPU busy',
     severity: 'warning',
-    about: 'CPU load stays at 90% or more (from what SNMP monitors already collect).',
+    about: 'CPU load stays at 90% or more (from what SNMP and Zabbix monitors already collect).',
     config: { checks: 3, readings: [{ source: 'cpu', op: '>=', value: 90 }] },
   },
   {
@@ -109,7 +109,7 @@ export const PRESETS = [
     key: 'blank',
     name: '',
     severity: 'warning',
-    about: 'Any SNMP value: an OID and what it is when something is wrong.',
+    about: 'Start empty: choose what to read (an SNMP value by its OID, a Zabbix item by its key, CPU, memory or the fullest disk) and when it means a problem.',
     config: { readings: [{ source: 'oid', oid: '', op: 'in', values: [] }] },
   },
 ];
@@ -287,8 +287,28 @@ export const PROBLEM_KINDS = {
     label: 'Built in',
     text: 'A monitor fails its check (after its retries) while everything it depends on is up. One alert names it and lists every monitor cut off below it. Reminders follow if the monitor has a reminder interval.',
   },
-  value: { label: 'SNMP value', text: '' },
+  value: { label: 'Value check', text: '' },
 };
+
+// Settings → Problem definitions: what counts as a problem, for notification
+// rules to alert on (their own page since 0.28; they were part of
+// Notifications).
+export async function renderProblemDefinitions(main, { state }) {
+  const problems = await api('problems');
+  const box = h('div', { class: 'problem-list' });
+  // a definition started from a value in a monitor's All data or Items
+  const draft = takeDraftDefinition();
+  const ctl = renderProblemsSection(box, { state, problems, onChanged: () => renderProblemDefinitions(main, { state }), draft });
+  fill(main, h('div', { class: 'stack' },
+    h('div', { class: 'page-head' },
+      h('h1', null, 'Problem definitions'),
+      h('p', { class: 'muted' }, 'What counts as a problem, for notification rules to alert on (Notifications). Besides a monitor going down, a definition can watch an SNMP value or a Zabbix item on the monitors with certain tags, such as a UPS running on battery. Wherever it holds, that monitor has an open problem.')),
+    h('div', { class: 'page-head section-head' },
+      h('h2', null, 'Definitions'),
+      h('button', { class: 'btn primary', onclick: () => ctl.add() }, '+ Add definition')),
+    box));
+  if (draft) requestAnimationFrame(() => box.querySelector('.problem-form')?.scrollIntoView({ block: 'start' }));
+}
 
 // box: where the cards go; addBtn: the section's "+ Add problem" button.
 // onChanged(deleted?) after a save or delete (rules may have changed).
@@ -386,7 +406,13 @@ export function renderProblemsSection(box, { state, problems, onChanged, draft =
   }
 
   function chooser() {
-    modalChooser((preset) => startNew(preset));
+    modalChooser((preset) => {
+      // Custom with only Zabbix monitors to read: start with an item, not an OID
+      const has = (t) => state.monitors.some((m) => m.type === t);
+      if (preset.key === 'blank' && has('zabbix') && !has('snmp')) {
+        startNew({ ...preset, config: { ...preset.config, readings: [{ source: 'item', key: '', op: 'in', values: [] }] } });
+      } else startNew(preset);
+    });
   }
 
   function remove(p) {
@@ -591,7 +617,7 @@ function modalChooser(onPick) {
         onPick(p);
       },
     },
-    h('span', { class: 'preset-name' }, p.name || 'Blank SNMP value', p.key === 'blank' ? null : sevBadge(p.severity)),
+    h('span', { class: 'preset-name' }, p.name || 'Custom', p.key === 'blank' ? null : sevBadge(p.severity)),
     h('span', { class: 'muted small' }, p.about),
     p.key !== 'blank' && p.config.readings[0].source === 'oid'
       ? h('span', { class: 'preset-reads small' }, `Reads ${p.config.readings.map((r) => r.label).join(', ')}`)
@@ -733,7 +759,7 @@ export function monitoredData(list, m) {
   return h('section', { class: 'card mon-data' },
     h('div', { class: 'card-head' },
       h('h2', null, 'Monitored data'),
-      h('a', { class: 'muted small admin-only', href: '#/settings/notifications' }, 'Problem definitions')),
+      h('a', { class: 'muted small admin-only', href: '#/settings/problems' }, 'Problem definitions')),
     h('p', { class: 'muted small' }, 'What problem definitions read from this monitor on every check (they pick it by its tags).'),
     h('div', { class: 'open-wrap' }, h('table', { class: 'open-table' },
       h('thead', null, h('tr', null, ['Problem definition', 'Data', 'Value now', 'Problem when it', 'State'].map((t) => h('th', null, t)))),
@@ -744,8 +770,8 @@ export function monitoredData(list, m) {
 
 const DRAFT_KEY = 'upstream-kuma:newDefinition';
 
-// A definition started from a value (pickValueDialog), for the
-// Notifications page to open. Taken once.
+// A definition started from a value (pickValueDialog), for Settings →
+// Problem definitions to open. Taken once.
 export function takeDraftDefinition() {
   try {
     const d = JSON.parse(sessionStorage.getItem(DRAFT_KEY) ?? 'null');
@@ -859,7 +885,7 @@ export async function pickValueDialog({ monitor, entry, sysObjectId = null, pick
       } catch {
         // no session storage: start blank
       }
-      navigate('#/settings/notifications');
+      navigate('#/settings/problems');
       return true;
     }
     const d = defs.find((x) => x.id === target);
