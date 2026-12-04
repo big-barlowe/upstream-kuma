@@ -1,20 +1,17 @@
-// What a Home Assistant instance says about the machine it runs on, read
-// over its WebSocket API (Node's own WebSocket) by the instance's monitor
-// on each check, best effort within a deadline:
-//   hardware/subscribe_system_status  CPU % and memory (the Hardware page's
-//                                    numbers; an admin's token; first event
-//                                    within ~5s)
-//   system_health/info               version, install type, OS, arch, and on
-//                                    HA OS / Supervised the disk and health
-//   supervisor/api                   HA OS / Supervised only: host (hostname,
-//                                    kernel, disk, boot time), OS, Core and
-//                                    Supervisor versions and updates, Core's
-//                                    own CPU and memory
-// Anything that fails becomes a note; the check itself stays the REST
-// /api/config call.
+// What a Home Assistant instance says about itself, read over its WebSocket
+// API (Node's own WebSocket) by the instance's monitor on each check, best
+// effort within a deadline. Extras: Home Assistant answers these only to
+// some tokens (the Supervisor's only to an administrator), and nothing
+// needs them; the machine's CPU, memory, disks and uptime come from the
+// System Monitor integration's sensors instead (hasensors.js).
+//   system_health/info   version, install type, OS, arch, database, and on
+//                        HA OS / Supervised the board and health
+//   supervisor/api       HA OS / Supervised: host (hostname, kernel), OS,
+//                        Core and Supervisor versions and updates, Core's
+//                        own CPU and memory
+// The check itself stays the REST /api/config call.
 
-const STATUS_WAIT_MS = 6500; // the hardware integration sends every 5s
-const GB = 1e9;
+const WAIT_MS = 4000; // system health's slow values (pending) get this long
 
 // ws:// or wss:// for an instance: under the add-on the Supervisor's proxy
 // (http://supervisor/core -> ws://supervisor/core/websocket), else
@@ -158,54 +155,35 @@ function healthCollector() {
   };
 }
 
-// Everything it can find out, as the check's `data`: { homeassistant: {
-// facts (name -> text/number/yes-no), updates }, status, core, summary:
-// { cpu, memory, disks, uptime }, notes }.
-export async function haSystem(conn, { timeoutMs = 8000, now = Date.now(), WebSocketImpl } = {}) {
-  const notes = [];
+// Everything it will say, as { facts (name -> text/number/yes-no), core
+// (its own CPU and memory, or null), notes }.
+export async function haSystem(conn, { timeoutMs = 8000, WebSocketImpl } = {}) {
   let sock;
   try {
     sock = await HaSocket.open(wsUrl(conn), conn.token, { timeoutMs, WebSocketImpl });
   } catch (err) {
-    return { homeassistant: { facts: {} }, status: null, core: null, summary: {}, notes: [`WebSocket API: ${err.message}`] };
+    return { facts: {}, core: null, notes: [`WebSocket API: ${err.message}`] };
   }
-  const why = (what, err) => notes.push(err.code === 'unauthorized'
-    ? `${what}: Home Assistant only tells an administrator (use an admin’s long-lived token)`
-    : `${what}: ${err.message}`);
-  const sup = (endpoint) => sock.call({ type: 'supervisor/api', endpoint, method: 'get' });
+  // refused (not an administrator) or not there (no Supervisor): just less to show
   const quiet = (p) => p.catch(() => null);
+  const sup = (endpoint) => quiet(sock.call({ type: 'supervisor/api', endpoint, method: 'get' }));
   try {
-    const [status, health, host] = await Promise.all([
-      sock.subscribe({ type: 'hardware/subscribe_system_status' }, (event, done) => (event ? done(event) : null), STATUS_WAIT_MS)
-        .catch((err) => { why('CPU and memory', err); return null; }),
-      sock.subscribe({ type: 'system_health/info' }, healthCollector(), STATUS_WAIT_MS)
-        .catch((err) => { why('System health', err); return null; }),
-      sup('/host/info').catch((err) => {
-        // not HA OS or Supervised: no Supervisor to ask (nothing to say)
-        if (err.code !== 'unknown_command' && !/not found|unknown/i.test(err.message)) why('Supervisor', err);
-        return null;
-      }),
+    const [health, host] = await Promise.all([
+      quiet(sock.subscribe({ type: 'system_health/info' }, healthCollector(), WAIT_MS)),
+      sup('/host/info'),
     ]);
-    const [os, core, supervisor, coreStats] = host
-      ? await Promise.all([quiet(sup('/os/info')), quiet(sup('/core/info')), quiet(sup('/supervisor/info')), quiet(sup('/core/stats'))])
-      : [];
-    if (!status && !notes.some((n) => n.startsWith('CPU'))) notes.push('CPU and memory: no reading came in time');
-    return shape({ status, health, host, os, core, supervisor, coreStats }, notes, now);
+    const [os, core, supervisor, coreStats] = host ? await Promise.all([sup('/os/info'), sup('/core/info'), sup('/supervisor/info'), sup('/core/stats')]) : [];
+    return { ...shape({ health, host, os, core, supervisor, coreStats }), notes: [] };
   } finally {
     sock.close();
   }
 }
 
 // The answers, put together (exported for the tests).
-export function shape({ status, health, host, os, core, supervisor, coreStats }, notes = [], now = Date.now()) {
+export function shape({ health, host, os, core, supervisor, coreStats }) {
   const ha = health?.homeassistant ?? {};
   const hassio = health?.hassio ?? {};
   const rec = health?.recorder ?? {};
-  // disk: the Supervisor's host info (GB), else system health's (GB, "used/total")
-  const diskTotal = host?.disk_total ?? hassio.disk_total;
-  const diskUsed = host?.disk_used ?? hassio.disk_used;
-  const diskPct = diskTotal ? round((Number(diskUsed) / Number(diskTotal)) * 100) : null;
-  const bootMs = host?.boot_timestamp ? host.boot_timestamp / 1000 : null; // microseconds
   const update = (x) => (x == null ? null : x.update_available ? x.version_latest ?? 'yes' : 'no');
   const facts = {
     Version: core?.version ?? ha.version ?? null,
@@ -230,17 +208,8 @@ export function shape({ status, health, host, os, core, supervisor, coreStats },
     'Core memory': round(coreStats?.memory_percent),
   };
   for (const k of Object.keys(facts)) if (facts[k] == null || facts[k] === '') delete facts[k];
-  const disks = diskPct == null ? [] : [{ name: 'Disk', value: diskPct, used: Number(diskUsed) * GB, size: Number(diskTotal) * GB }];
   return {
-    homeassistant: { facts, boot: bootMs },
-    status: status ? { cpu: round(status.cpu_percent), memory: round(status.memory_used_percent), usedMb: round(status.memory_used_mb, 0), freeMb: round(status.memory_free_mb, 0) } : null,
+    facts,
     core: coreStats ? { cpu: round(coreStats.cpu_percent), memory: round(coreStats.memory_percent), usage: coreStats.memory_usage ?? null, limit: coreStats.memory_limit ?? null } : null,
-    summary: {
-      cpu: status ? round(status.cpu_percent) : null,
-      memory: status ? round(status.memory_used_percent) : null,
-      disks,
-      uptime: bootMs ? Math.max(0, Math.round((now - bootMs) / 1000)) : null,
-    },
-    notes,
   };
 }

@@ -112,6 +112,11 @@ export function readValue(reading, { probe = {}, data = null, ping = null, msg =
       const k = r.key in facts ? r.key : Object.keys(facts).find((x) => sameName(x, r.key));
       return k == null ? null : { value: facts[k], text: `${k}: ${facts[k]}` };
     }
+    case 'sensor': {
+      const x = (data.sensors ?? []).find((y) => y.id === r.key) ?? (data.sensors ?? []).find((y) => sameName(y.key, r.key) || sameName(y.name, r.key));
+      if (!x || x.value == null) return null;
+      return { value: x.value, text: `${x.name}: ${x.value}${x.unit ? ` ${x.unit}` : ''}` };
+    }
     case 'players': return num(data.players?.online, `${data.players?.online}/${data.players?.max} players`);
     case 'version': return data.version ? { value: data.version, text: data.version } : null;
     default:
@@ -298,6 +303,11 @@ export function availableReadings(m, snap, last = {}, now = Date.now()) {
         ['cpu', 'memory'].forEach((source) => add({ source }));
         for (const d of data.summary?.disks ?? []) add({ source: 'resource', name: d.name });
         add({ source: 'uptime' });
+        // the System Monitor's other sensors (the four above are CPU, memory, disks, uptime)
+        for (const x of data.sensors ?? []) {
+          if (/^(processor_use|memory_usage|disk_usage(_.*)?|last_boot)$/.test(x.key)) continue;
+          add({ source: 'sensor', key: x.id, label: x.name }, 'System Monitor');
+        }
         for (const key of Object.keys(data.homeassistant.facts ?? {})) add({ source: 'fact', key }, 'Home Assistant');
         break;
       }

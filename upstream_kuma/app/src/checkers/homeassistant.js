@@ -2,6 +2,7 @@ import { config, isAddon } from '../config.js';
 import { randomBytes } from 'node:crypto';
 import { netError } from './http.js';
 import { haSystem } from '../haws.js';
+import { readStates, fromStates } from '../hasensors.js';
 
 // Home Assistant instances (Settings → Sources). Under the add-on, the one it
 // runs in, through the Supervisor (id `supervisor`); standalone, HA_URL and
@@ -85,6 +86,28 @@ export async function haTest(conn, { timeoutMs } = {}) {
 
 const DEAD_STATES = new Set(['unavailable', 'unknown']);
 
+// The instance's own monitor's data: the System Monitor integration's sensors
+// for the machine (CPU, memory, disks, uptime and the rest, hasensors.js;
+// any token), update entities, and what Home Assistant says about itself
+// (haws.js; some of it only to an administrator). { homeassistant: { facts,
+// boot }, sensors, summary: { cpu, memory, disks, uptime }, core, notes }.
+async function hostData(conn, config, timeoutMs) {
+  const [states, ws] = await Promise.all([
+    readStates(conn.id, (path) => haRequest(path, { conn, timeoutMs })).catch((err) => err),
+    haSystem(conn, { timeoutMs }),
+  ]);
+  const sm = states instanceof Error ? fromStates([]) : fromStates(states);
+  const notes = states instanceof Error ? [`System Monitor sensors: ${states.message}`] : sm.notes;
+  const facts = { Version: config.version, ...ws.facts, ...sm.facts };
+  return {
+    homeassistant: { facts, boot: sm.boot },
+    sensors: sm.sensors,
+    summary: sm.summary,
+    core: ws.core,
+    notes: [...notes, ...ws.notes],
+  };
+}
+
 // What an entity's check keeps (for problem definitions and the page): its
 // state and its plain attributes (numbers, text, true/false), at most 60.
 const MAX_ATTRS = 60;
@@ -98,8 +121,8 @@ export function entityData(state) {
 }
 
 // A Home Assistant monitor: an entity's state, or with no entity the instance
-// itself (up while its API answers; its data is what it says about the
-// machine it runs on, haSystem() in haws.js).
+// itself (up while its API answers; its data is the machine it runs on,
+// hostData()).
 export async function checkHaEntity(monitor) {
   const { entityId, expectedState, server } = monitor.config;
   const conn = haFind(server);
@@ -108,7 +131,7 @@ export async function checkHaEntity(monitor) {
   if (!entityId) {
     const c = await haTest(conn, { timeoutMs });
     const ping = Math.round(performance.now() - start);
-    const data = await haSystem(conn, { timeoutMs: Math.min(timeoutMs, 8000) });
+    const data = await hostData(conn, c, Math.min(timeoutMs, 8000));
     const s = data.summary;
     const load = [s.cpu != null ? `CPU ${Math.round(s.cpu)}%` : null, s.memory != null ? `Memory ${Math.round(s.memory)}%` : null].filter(Boolean);
     return { ok: true, ping, msg: [`Home Assistant ${c.version}`, c.name || null, ...load].filter(Boolean).join(' · '), data };

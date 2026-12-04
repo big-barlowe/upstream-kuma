@@ -862,6 +862,7 @@ button.tag-pill:hover { border-color: var(--tag); background: color-mix(in srgb,
 .chip.gone { border-style: dashed; opacity: 0.7; }
 .pick-new { display: grid; gap: 4px; }
 .ha-update { color: var(--sev-info); }
+.ha-sm-head { margin: 18px 0 10px; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
 .chip.box.ha-update { border-color: color-mix(in srgb, var(--sev-info) 50%, transparent); }
 .http-expiry-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px 28px; }
 .http-expiry-grid h4 { margin: 0 0 10px; font-size: 0.85rem; color: var(--muted); font-weight: 600; }

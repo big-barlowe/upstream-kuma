@@ -39,11 +39,21 @@ function reader(onText) {
   };
 }
 
-export async function fakeHa({ token = 'tok', version = '2026.11.3', name = 'Home', answer = () => {} } = {}) {
+// states(): the entities' state objects now; `hits` counts REST paths asked.
+export async function fakeHa({ token = 'tok', version = '2026.11.3', name = 'Home', answer = () => {}, states = () => [] } = {}) {
   const sockets = new Set();
+  const hits = [];
   const server = http.createServer((req, res) => {
     if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(401).end('401: Unauthorized');
-    if (req.url === '/api/config') return res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version, location_name: name }));
+    hits.push(req.url);
+    const json = (b) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(b));
+    if (req.url === '/api/config') return json({ version, location_name: name });
+    if (req.url === '/api/states') return json(states());
+    const one = req.url.match(/^\/api\/states\/(.+)$/);
+    if (one) {
+      const s = states().find((x) => x.entity_id === decodeURIComponent(one[1]));
+      return s ? json(s) : res.writeHead(404).end('{"message":"Entity not found."}');
+    }
     res.writeHead(404).end();
   });
   server.on('upgrade', (req, socket) => {
@@ -69,6 +79,7 @@ export async function fakeHa({ token = 'tok', version = '2026.11.3', name = 'Hom
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   return {
     url: `http://127.0.0.1:${server.address().port}`,
+    hits,
     close: () => {
       for (const s of sockets) s.destroy();
       server.close();

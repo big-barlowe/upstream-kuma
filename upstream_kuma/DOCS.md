@@ -147,7 +147,7 @@ The pulse only shows while the monitor is up; a down monitor already shows red.
   - on any monitor: its **response time** (ms) or its check's **message** (the text on its card);
   - HTTP(S): the **status code**, the **response size**, the **days left** on its certificate or domain (see [Certificate and domain expiry](#certificate-and-domain-expiry));
   - DNS: the **answer** (its records);
-  - Home Assistant: the entity's **state**, or any of its **attributes** by name (`battery_level`); for the instance itself, CPU, memory, disk and uptime (below) and any **fact** it reports (*Core update*, *Healthy*, *Version*; see [Home Assistant's host](#home-assistants-host));
+  - Home Assistant: the entity's **state**, or any of its **attributes** by name (`battery_level`); for the instance itself, CPU, memory, disks and uptime, any other **System Monitor sensor**, and any **fact** it reports (*Core update*, *Healthy*, *Version*; see [Home Assistant's host](#home-assistants-host));
   - Minecraft: **players online**, the **server version**;
   - SNMP and Zabbix: **CPU load**, **memory use**, the **fullest disk**, a **disk by name** (`/var`), **uptime** (hours);
   - SNMP: any value by its **OID**, or an **interface** by name: its status, traffic in or out (Mbit/s) or utilization (%);
@@ -269,13 +269,13 @@ Every source but Local can be edited and **Disconnect**ed (not while monitors re
 
 ### Home Assistant's host
 
-The monitor for a Home Assistant instance itself (a Home Assistant monitor with no entity) also reads, with each check, what Home Assistant says about the machine it runs on, through its WebSocket API:
+The monitor for a Home Assistant instance itself (a Home Assistant monitor with no entity) also shows the machine Home Assistant runs on, read with each check:
 
-- **CPU and memory** of the whole machine (the numbers on Home Assistant's *Settings → System → Hardware* page). Home Assistant only tells an **administrator**, so the source's token needs to be an admin's; with another, the page says so and shows the rest.
-- **Disk**, **version**, **installation type**, **OS**, **architecture**, **time zone**, **database** and its size (from *System health*).
-- On **Home Assistant OS** and **Supervised** installs: the **board**, **hostname**, **kernel**, **uptime** (since the machine started), the **Supervisor**'s version and whether it's healthy and supported, whether **Core**, **OS** or **Supervisor updates** are available, and **Core's own CPU and memory** (its share of the machine).
+- **CPU, memory, disks and uptime** come from Home Assistant's **System Monitor** integration (*Settings → Devices & services → Add integration → System Monitor*). Upstream Kuma reads its *Processor use*, *Memory usage*, *Disk usage* (each mount) and *Last boot* sensors like any entity, so any token will do. System Monitor leaves most of its sensors disabled until you enable them: when one of these four is missing, the page says which, e.g. *Enable Last boot (sensor.system_monitor_last_boot) in the System Monitor integration*. Every other System Monitor sensor you enable (swap, load, processor temperature, network throughput…) is shown too.
+- **Updates** come from Home Assistant's update entities: whether a Core, OS or Supervisor update is out, and which version.
+- **Version, installation type, OS, board, architecture, database** and the Supervisor's health come from Home Assistant's System health, and on Home Assistant OS and Supervised installs the **hostname**, **kernel** and **Core's own CPU and memory** from the Supervisor, as far as Home Assistant tells the token (some of it only to an administrator). What it won't say is simply left out.
 
-Its page gets a **Host** card (those facts, available updates, any notes on what couldn't be read) and a **Resources** card (CPU, memory, disk, Core CPU and Core memory; click one for its history, kept like an SNMP device's). The details panel in Flows shows CPU, memory, disk, uptime and updates, and its card in Flows reads *Home Assistant 2026.11.3 · Home · CPU 12% · Memory 44%*. On its **Readings** card, CPU, memory, disk and uptime take thresholds like any device's, and every fact (*Core update*, *Healthy*, *Version*…) is a reading too: a problem definition *Core update is none of no* opens when an update is out. None of this changes whether it's up, which is still its API answering.
+Its page gets a **Host** card (those facts, available updates, and what to enable) and a **Resources** card (CPU, memory, each disk, and Core CPU and memory when they're known; click one for its history, kept like an SNMP device's), with the rest of System Monitor's sensors under it. The details panel in Flows shows CPU, memory, disks, uptime and updates, and its card in Flows reads *Home Assistant 2026.11.3 · Home · CPU 12% · Memory 44%*. On its **Readings** card, CPU, memory, disks and uptime take thresholds like any device's, every other System Monitor sensor is a reading (*Processor temperature at least 75 °C*), and so is every fact (*Core update*, *Healthy*, *Version*): a problem definition *Core update is none of no* opens when an update is out. None of this changes whether it's up, which is still its API answering. Its System Monitor sensors are looked up among all its entities every ten minutes (two while one is missing), and in between each check reads only those.
 
 ### Zabbix
 

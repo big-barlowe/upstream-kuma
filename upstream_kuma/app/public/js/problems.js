@@ -141,7 +141,7 @@ const SOURCE_GROUPS = [
   ['Any monitor', ['response', 'message']],
   ['HTTP(S)', ['status', 'size', 'cert', 'domain']],
   ['DNS', ['records']],
-  ['Home Assistant', ['state', 'attribute', 'fact']],
+  ['Home Assistant', ['state', 'attribute', 'sensor', 'fact']],
   ['Minecraft', ['players', 'version']],
   ['SNMP, Zabbix and Home Assistant', ['cpu', 'memory', 'disk', 'resource', 'uptime']],
   ['SNMP', ['oid', 'interface']],
@@ -164,6 +164,7 @@ const SOURCE_NOTE = {
   disk: 'the fullest one',
   uptime: 'since the device last started',
   fact: 'what Home Assistant says about itself (Version, Core update, Healthy…)',
+  sensor: 'one of its System Monitor integration’s sensors, by entity id',
 };
 // " ms", "%", " days": after a number.
 const unitText = (r) => {
@@ -914,7 +915,7 @@ const stateBadge = (x) => [
 ];
 
 // Groups of readings shown folded (there can be dozens).
-const FOLDED = new Set(['Interfaces', 'Attributes', 'Home Assistant']);
+const FOLDED = new Set(['Interfaces', 'Attributes', 'Home Assistant', 'System Monitor']);
 const readingsOpen = new Set(); // groups unfolded, kept across redraws
 
 // The monitor page's Readings card: everything the monitor measures

@@ -28,6 +28,7 @@ export const FIELDS = {
   state: { label: 'Entity state', types: ['ha_entity'], kind: 'any' },
   attribute: { label: 'Entity attribute', types: ['ha_entity'], kind: 'any', param: 'key', placeholder: 'battery_level' },
   fact: { label: 'Home Assistant fact', types: ['ha_entity'], kind: 'any', param: 'key', placeholder: 'Core update' },
+  sensor: { label: 'System Monitor sensor', types: ['ha_entity'], kind: 'any', param: 'key', placeholder: 'sensor.system_monitor_swap_usage' },
   players: { label: 'Players online', types: ['minecraft'], kind: 'number' },
   version: { label: 'Server version', types: ['minecraft'], kind: 'text' },
   oid: { label: 'SNMP value (OID)', types: ['snmp'], kind: 'any', param: 'oid', placeholder: '1.3.6.1.2.1.33.1.4.1.0' },
@@ -137,6 +138,7 @@ export function readingName(r) {
   if (r.source === 'resource') return /^(cpu|memory|disk\b.*)$/i.test(r.name) ? r.name : `Disk ${r.name}`;
   if (r.source === 'attribute') return `Attribute ${r.key}`;
   if (r.source === 'fact') return r.key;
+  if (r.source === 'sensor') return r.key;
   if (r.source === 'oid') return r.oid;
   if (r.source === 'item') return r.key;
   return f.label;

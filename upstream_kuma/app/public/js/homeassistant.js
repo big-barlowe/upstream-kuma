@@ -196,12 +196,29 @@ export function haEntityPicker(box, { state, navigate, server: sv, changed }) {
 
 // ---- a Home Assistant instance's own monitor: the machine it runs on -------------------
 
-// Its check's data (haSystem() in src/haws.js): { homeassistant: { facts,
-// boot }, status, core, summary: { cpu, memory, disks, uptime }, notes }.
+// Its check's data (hostData() in src/checkers/homeassistant.js): {
+// homeassistant: { facts, boot }, sensors (System Monitor), summary: { cpu,
+// memory, disks, uptime }, core, notes }.
 const isHost = (snap) => Boolean(snap?.data?.homeassistant);
 const pct = (v) => `${Math.round(v * 10) / 10}%`;
 const UPDATE_FACTS = ['Core update', 'OS update', 'Supervisor update'];
 const HOST_FACTS = ['Version', 'Installation type', 'Operating system', 'Board', 'Architecture', 'Hostname', 'Kernel', 'Virtualization', 'Supervisor', 'Healthy', 'Supported', 'Python version', 'Time zone', 'Database', 'Database size'];
+// the System Monitor sensors the Resources meters already show
+const MAIN = /^(processor_use|memory_usage|disk_usage(_.*)?|last_boot)$/;
+const sensorText = (x) => (x.value == null ? (x.dead ? 'unavailable' : '—')
+  : `${typeof x.value === 'number' ? Math.round(x.value * 100) / 100 : x.value}${!x.unit ? '' : x.unit === '%' ? '%' : ` ${x.unit}`}`);
+// "8 GiB" from 8192 (MiB), "116.7 GiB"
+const size = (n, unit) => {
+  const steps = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let i = steps.indexOf(unit);
+  if (i < 0) return `${Math.round(n * 10) / 10} ${unit}`;
+  while (n >= 1024 && i < steps.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${Math.round(n * 10) / 10} ${steps[i]}`;
+};
+const notesList = (notes) => (notes?.length ? h('ul', { class: 'snmp-notes' }, notes.map((n) => h('li', null, n))) : null);
 
 // Lines for Flows' details panel.
 export function haHostSummary(m, snap) {
@@ -217,9 +234,10 @@ export function haHostSummary(m, snap) {
       facts['Installation type'] ? item('Install', facts['Installation type']) : null,
       s.cpu != null ? item('CPU', bar(s.cpu)) : null,
       s.memory != null ? item('Memory', bar(s.memory)) : null,
-      s.disks?.[0] ? item('Disk', bar(s.disks[0].value)) : null,
+      (s.disks ?? []).map((x) => item(`Disk ${x.name}`, bar(x.value))),
       s.uptime != null ? item('Uptime', fmtUptime(s.uptime)) : null,
-      updates.length ? item('Updates', h('span', { class: 'ha-update' }, updates.map((k) => `${k.replace(' update', '')} ${facts[k] === 'yes' ? '' : facts[k]}`.trim()).join(', '))) : null));
+      updates.length ? item('Updates', h('span', { class: 'ha-update' }, updates.map((k) => `${k.replace(' update', '')} ${facts[k] === 'yes' ? '' : facts[k]}`.trim()).join(', '))) : null),
+    notesList(snap.data.notes));
 }
 
 // The monitor page's Host and Resources cards. opts: { rerender }
@@ -231,6 +249,8 @@ export function haHostSections(m, snap, opts) {
   const d = snap.data;
   const { facts } = d.homeassistant;
   const s = d.summary ?? {};
+  const sensors = d.sensors ?? [];
+  const sensor = (key) => sensors.find((x) => x.key === key && x.value != null);
   const fact = (label, value, wide = false) => (value == null || value === '' ? null
     : h('div', { class: `snmp-fact${wide ? ' wide' : ''}` }, h('dt', null, label), h('dd', null, value)));
   const updates = UPDATE_FACTS.filter((k) => facts[k] != null);
@@ -241,20 +261,32 @@ export function haHostSections(m, snap, opts) {
       d.homeassistant.boot ? fact('Started', h('span', { title: fmtTime(d.homeassistant.boot) }, `${fmtAgo(d.homeassistant.boot)}`)) : null,
       updates.length ? fact('Updates', h('span', { class: 'zbx-chips' }, updates.map((k) => h('span', { class: `chip box${facts[k] !== 'no' ? ' ha-update' : ''}` },
         `${k.replace(' update', '')}: ${facts[k] === 'no' ? 'up to date' : facts[k] === 'yes' ? 'update available' : `${facts[k]} available`}`))), true) : null),
-    d.notes?.length ? h('ul', { class: 'snmp-notes' }, d.notes.map((n) => h('li', null, n))) : null);
+    notesList(d.notes));
 
+  // "of 7.8 GiB": System Monitor's use + free, when those are enabled too
+  const of = (use, free, unit) => {
+    const a = sensor(use);
+    const b = sensor(free);
+    if (!a || !b || typeof a.value !== 'number' || typeof b.value !== 'number') return null;
+    return `of ${size(a.value + b.value, a.unit ?? unit)}`;
+  };
   const res = [];
   if (s.cpu != null) res.push({ label: 'CPU', value: s.cpu });
-  if (s.memory != null) res.push({ label: 'Memory', value: s.memory, detail: d.status?.usedMb != null ? `of ${fmtBytes((d.status.usedMb + d.status.freeMb) * 2 ** 20)}` : null });
-  for (const x of s.disks ?? []) res.push({ label: x.name, value: x.value, detail: x.size ? `of ${fmtBytes(x.size)}` : 'used' });
+  if (s.memory != null) res.push({ label: 'Memory', value: s.memory, detail: of('memory_use', 'memory_free', 'MiB') });
+  for (const x of s.disks ?? []) res.push({ label: x.name, value: x.value, detail: x.name === '/' ? of('disk_use', 'disk_free', 'GiB') ?? 'used' : 'used' });
   if (d.core?.cpu != null) res.push({ label: 'Core CPU', value: d.core.cpu });
   if (d.core?.memory != null) res.push({ label: 'Core memory', value: d.core.memory, detail: d.core.usage ? `${fmtBytes(d.core.usage)}` : null });
-  const resources = res.length || s.uptime != null ? h('section', { class: 'card' },
+  const others = sensors.filter((x) => !MAIN.test(x.key) && !/^(memory_use|memory_free|disk_use|disk_free)(_.*)?$/.test(x.key));
+  const resources = h('section', { class: 'card' },
     h('div', { class: 'card-head' }, h('h2', null, 'Resources'), s.uptime != null ? h('span', { class: 'muted small' }, `up ${fmtUptime(s.uptime)}`) : null),
     res.length ? h('div', { class: 'snmp-res-grid' }, res.map((x) => h('div', resourceToggle('snmp-res', m.id, x.label, opts.rerender),
       h('div', { class: 'snmp-res-head' }, h('span', null, x.label), h('span', { class: 'muted small' }, `${pct(x.value)}${x.detail ? ` ${x.detail}` : ''}`)),
-      meter(x.value / 100)))) : null,
-    d.core ? h('p', { class: 'muted small' }, 'CPU, Memory and Disk are the whole machine’s; Core CPU and Core memory are Home Assistant’s own share.') : null,
-    resourcePanel(m.id)) : null;
+      meter(x.value / 100)))) : h('p', { class: 'muted small' }, 'Nothing to show yet: see the notes above.'),
+    others.length ? [
+      h('h4', { class: 'ha-sm-head' }, 'More from System Monitor'),
+      h('dl', { class: 'snmp-grid' }, others.map((x) => fact(x.name, h('span', { title: x.id }, sensorText(x))))),
+    ] : null,
+    h('p', { class: 'muted small' }, 'From Home Assistant’s System Monitor integration', d.core ? '; Core CPU and Core memory are Home Assistant’s own share, from its Supervisor' : '', '.'),
+    resourcePanel(m.id));
   return [host, resources];
 }

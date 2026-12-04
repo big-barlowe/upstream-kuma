@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.32.0
+
+- **Home Assistant's machine comes from its System Monitor integration**, not from Home Assistant's admin-only hardware status, so the source's token no longer needs to be an administrator's. CPU, memory, every disk and uptime are its *Processor use*, *Memory usage*, *Disk usage* and *Last boot* sensors; when one is missing the page says what to enable (*Enable Last boot (sensor.system_monitor_last_boot) in the System Monitor integration*). Its other sensors you've enabled (swap, load, temperature, network…) show on the page too, and each is a reading for problem definitions.
+- Updates come from Home Assistant's update entities. Version, install type, board, Supervisor health and the like are shown when Home Assistant tells the token, and quietly left out when it doesn't.
+
 ## 0.31.0
 
 - **Home Assistant reports the machine it runs on.** A Home Assistant instance's own monitor now reads, with each check over Home Assistant's WebSocket API, the machine's CPU and memory (as on its Hardware page; an admin's token is needed), disk, version, installation type, OS, architecture and database, and on Home Assistant OS and Supervised installs the board, hostname, kernel, uptime, Supervisor health, Core's own CPU and memory, and whether Core, OS or Supervisor updates are available.
