@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.2
+
+- **Sites no longer go down with `ENOTFOUND` while they're up.** Some DNS servers and filters answer "no such domain" (or fail) when asked for an IPv6 address a site doesn't have, and the system resolver in the add-on's image then fails the whole lookup, IPv4 address included; with that answer cached, a monitor could stay down for an hour. HTTP(S), TCP, ping, Minecraft and SNMP checks now ask for the IPv4 and IPv6 addresses separately when a lookup fails, and use whichever answers. The log says when that happened (once an hour per name), since it means a DNS server on the way is answering wrongly.
+
 ## 0.32.1
 
 - Home Assistant's uptime also comes from System Monitor's **Uptime** sensor (`sensor.system_monitor_uptime`), which is what some Home Assistant versions call *Last boot*; either one will do, and the note about enabling it names both.

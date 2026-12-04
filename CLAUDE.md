@@ -34,6 +34,7 @@ upstream_kuma/             the add-on (Supervisor build context)
     src/db.js                node:sqlite Store, migrations (PRAGMA user_version)
     src/checkers/homeassistant.js  Home Assistant instances: haServers()/haFind() (built-in add-on or HA_URL one, then Settings → Sources' via setHaServers()), haRequest(), haTest(), the checker (an entity, or the instance)
     src/checkers/            one function per monitor type -> { ok, ping?, msg, data? }; snmp.js collects interfaces/resources; http.js the certificate (certInfo()) and the domain's expiry as data { tls, domain }
+    src/resolve.js           name lookups for checks: lookup() (dns.lookup's signature, for net/http/dgram `lookup`) and lookupAddress(); when getaddrinfo fails (musl fails A+AAAA together if either answer is an error: ENOTFOUND for a site that's up), resolve4/resolve6 separately (c-ares) and use what answers; logs it once an hour per name
     src/domain.js            Domains: when a domain's registration expires, by RDAP (IANA bootstrap) or whois; registered name only, shortest candidate first; cached per name (FRESH_MS 12h, errors RETRY_MS 1h), seeded from the last snapshot after a restart
     src/notifier.js          notification providers + their form field definitions
     src/webpush.js           Web push: aes128gcm encryption (RFC 8291), VAPID (RFC 8292), WebPush (per-device sends, scope, retries)
@@ -87,6 +88,7 @@ upstream_kuma/             the add-on (Supervisor build context)
     test/sources.test.js     Sources: Local's count, several Home Assistants (tested first, token kept, monitors pick one, blank = first, the instance itself), entities listed and imported, HA_URL's built-in one, the old single setting
     test/hahost.test.js      a Home Assistant instance's host data: System Monitor sensors (summary, mounts, updates, "Enable …" notes, renamed ids), finding them now and then and reading them one by one, the WebSocket extras (silent when refused), the instance monitor's card text, resources, readings and sensor/fact problems
     test/fake-ha.js          a stand-in Home Assistant: REST /api/config and /api/states(/<id>) (`states()`, `hits`) plus a minimal WebSocket server (RFC 6455 frames, auth step) answering through answer(msg, send) (not a test file itself)
+    test/resolve.test.js     the lookup fallback against a fake DNS server (A only, AAAA NXDOMAIN): resolveEach, lookup/lookupAddress, a name neither family has, HTTP and TCP checks through it
     test/expiry.test.js      certificate and domain expiry: which monitors readings fit, RDAP/whois lookups and caching (fake fetch/whois), the HTTPS check's certificate (fake-tls.js, a self-signed cert), days-left readings, definitions watching only what they fit
     test/readings.test.js    every reading source's value, text and list tests, scopes (by name, tag, type; never widening), what the Readings route lists, definitions through the engine and routes
     test/zabbix.test.js      a fake Zabbix JSON-RPC server: auth by version, batching, the down rules, standard values, item readings, servers/hosts/import/history routes, CSV by server name

@@ -1,5 +1,6 @@
 import net from 'node:net';
 import dns from 'node:dns';
+import { lookup } from '../resolve.js';
 
 const DEFAULT_PORT = 25565;
 const MAX_PACKET = 1024 * 1024; // status JSON with a 64px favicon is ~10-30 KB
@@ -68,7 +69,7 @@ export async function resolveMinecraft(host, port, timeoutMs, resolveSrv = defau
 // request to the response, i.e. excluding the TCP connect.
 export function queryStatus(host, port, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const socket = net.connect({ host, port });
+    const socket = net.connect({ host, port, lookup });
     let buf = Buffer.alloc(0);
     let sentAt = 0;
     let done = false;

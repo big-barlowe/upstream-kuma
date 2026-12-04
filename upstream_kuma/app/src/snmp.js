@@ -2,7 +2,7 @@
 // (v1), over UDP. No dependencies. The message encoding is exported so the
 // tests can run a fake agent.
 import dgram from 'node:dgram';
-import dns from 'node:dns';
+import { lookupAddress } from './resolve.js';
 import net from 'node:net';
 
 // ---- BER --------------------------------------------------------------------
@@ -211,7 +211,7 @@ export class SnmpClient {
 
   async #open() {
     if (this.socket) return;
-    const address = net.isIP(this.host) ? this.host : (await dns.promises.lookup(this.host)).address;
+    const address = net.isIP(this.host) ? this.host : (await lookupAddress(this.host)).address;
     this.address = address;
     this.socket = dgram.createSocket(net.isIPv6(address) ? 'udp6' : 'udp4');
     this.socket.on('message', (msg) => {

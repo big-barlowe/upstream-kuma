@@ -1,13 +1,14 @@
 import net from 'node:net';
 import dns from 'node:dns';
 import { execFile } from 'node:child_process';
+import { lookup, lookupAddress } from '../resolve.js';
 
 export function checkTcp(monitor) {
   const { host, port } = monitor.config;
   if (!host || !port) throw new Error('Host and port are required');
   return new Promise((resolve) => {
     const start = performance.now();
-    const sock = net.connect({ host, port: Number(port) });
+    const sock = net.connect({ host, port: Number(port), lookup });
     const done = (result) => {
       sock.destroy();
       resolve(result);
@@ -19,15 +20,22 @@ export function checkTcp(monitor) {
   });
 }
 
-export function checkPing(monitor) {
+export async function checkPing(monitor) {
   const { host } = monitor.config;
   if (!host) throw new Error('Host is required');
   if (!/^[a-zA-Z0-9.:_-]+$/.test(host)) throw new Error('Invalid host');
   const timeout = Math.max(1, monitor.timeout);
+  // resolved here (see resolve.js), so ping gets an address
+  let address;
+  try {
+    ({ address } = await lookupAddress(host));
+  } catch (err) {
+    return { ok: false, msg: `${host}: ${err.code === 'ENOTFOUND' ? 'No such host' : err.code === 'EAI_AGAIN' ? 'Name lookup failed' : err.code || err.message}` };
+  }
   // BusyBox/iputils use -W <seconds>; macOS (dev only) uses -t <seconds>.
   const args = process.platform === 'darwin'
-    ? ['-c', '1', '-t', String(timeout), host]
-    : ['-c', '1', '-W', String(timeout), host];
+    ? ['-c', '1', '-t', String(timeout), address]
+    : ['-c', '1', '-W', String(timeout), address];
   return new Promise((resolve) => {
     execFile('ping', args, { timeout: (timeout + 2) * 1000 }, (err, stdout, stderr) => {
       const m = /time[=<]\s*([\d.]+)\s*ms/.exec(stdout);

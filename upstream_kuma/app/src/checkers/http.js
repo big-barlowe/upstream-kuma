@@ -1,6 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
 import { domains } from '../domain.js';
+import { lookup } from '../resolve.js';
 import { hostOf, isDomainName } from '../../public/js/readings.js';
 
 const MAX_BODY = 1024 * 1024;
@@ -73,6 +74,7 @@ export function request(url, opts, redirectsLeft = MAX_REDIRECTS, cert = null) {
       headers: { 'User-Agent': 'UpstreamKuma/1.0', Accept: '*/*', ...opts.headers },
       rejectUnauthorized: !opts.ignoreTls,
       timeout: opts.timeoutMs,
+      lookup,
       ...(u.protocol === 'https:' ? { agent: httpsAgent } : {}),
     }, (res) => {
       const code = res.statusCode;
