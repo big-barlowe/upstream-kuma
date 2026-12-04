@@ -10,6 +10,7 @@ import { snmpSnapshot, snmpSummary, snmpSections, renderSnmpBrowser, mibLibraryC
 import { historySection } from './history.js';
 import { zabbixSnapshot, zabbixSummary, zabbixSections, renderZabbixItems } from './zabbix.js';
 import { httpSummary, httpSections } from './http.js';
+import { haHostSummary, haHostSections } from './homeassistant.js';
 import { renderSources } from './sources.js';
 import { monitorSeverity, unresolvedTable, sevBadge, SEVERITIES, readingsCard, pickValueDialog, renderProblemDefinitions } from './problems.js';
 import { renderUsers, renderAccount } from './users.js';
@@ -1777,6 +1778,7 @@ function renderInfo() {
     m.type === 'snmp' ? snmpSummary(m, snmpSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
     m.type === 'zabbix' ? zabbixSummary(m, zabbixSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
     m.type === 'http' ? httpSummary(m, snmpSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
+    m.sourceServer === 'homeassistant' ? haHostSummary(m, snmpSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
     tagLine(m, { cls: 'info-tags' }),
     m.type === 'group' ? null : [
       h('dl', { class: 'info-stats' },
@@ -1929,6 +1931,9 @@ async function renderDetail(id, isUpdate = false) {
     }) : null,
 
     m.type === 'http' ? httpSections(m, snmpSnapshot(m.id, m.lastCheck, () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true))) : null,
+    m.sourceServer === 'homeassistant' ? haHostSections(m, snmpSnapshot(m.id, m.lastCheck, () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true)), {
+      rerender: () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true),
+    }) : null,
 
     m.type === 'group' ? null : h('section', { class: 'card' },
       h('div', { class: 'card-head' },

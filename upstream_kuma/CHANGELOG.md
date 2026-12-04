@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.31.0
+
+- **Home Assistant reports the machine it runs on.** A Home Assistant instance's own monitor now reads, with each check over Home Assistant's WebSocket API, the machine's CPU and memory (as on its Hardware page; an admin's token is needed), disk, version, installation type, OS, architecture and database, and on Home Assistant OS and Supervised installs the board, hostname, kernel, uptime, Supervisor health, Core's own CPU and memory, and whether Core, OS or Supervisor updates are available.
+- Its page has **Host** and **Resources** cards (with history for CPU, memory, disk, Core CPU and Core memory), its details panel in Flows shows CPU, memory, disk, uptime and updates, and its card shows CPU and memory.
+- **Problem definitions can read them**: CPU, memory, disk and uptime like any device's, and every fact it reports (*Core update*, *Healthy*…) as a reading of its own, so *an update is available* or *the Supervisor isn't healthy* can be a problem.
+
 ## 0.30.0
 
 - **A problem definition can watch anything a monitor measures.** New readings: response time and the check's message on any monitor; an HTTP(S) monitor's status code and response size; a DNS monitor's answer; a Home Assistant entity's state and any of its attributes; a Minecraft server's players and version; uptime and any disk by name on SNMP and Zabbix monitors; an SNMP interface's status, traffic in and out, and utilization. They join SNMP values, Zabbix items, CPU, memory and the fullest disk.

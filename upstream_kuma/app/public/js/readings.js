@@ -10,7 +10,8 @@
 export const TYPES = ['http', 'tcp', 'ping', 'dns', 'ha_entity', 'minecraft', 'snmp', 'zabbix', 'push', 'group'];
 // The types with a check of their own (a response time and a message).
 const CHECKED = TYPES.filter((t) => t !== 'group');
-const DEVICES = ['snmp', 'zabbix'];
+// the machines with CPU, memory and disks: a Home Assistant instance's too
+const DEVICES = ['snmp', 'zabbix', 'ha_entity'];
 
 // kind: 'number' | 'percent' | 'days' (numbers with a unit), 'text', or
 // 'any' (a number or text, whichever it reads: OIDs, items, entity states).
@@ -26,6 +27,7 @@ export const FIELDS = {
   records: { label: 'DNS answer', types: ['dns'], kind: 'text' },
   state: { label: 'Entity state', types: ['ha_entity'], kind: 'any' },
   attribute: { label: 'Entity attribute', types: ['ha_entity'], kind: 'any', param: 'key', placeholder: 'battery_level' },
+  fact: { label: 'Home Assistant fact', types: ['ha_entity'], kind: 'any', param: 'key', placeholder: 'Core update' },
   players: { label: 'Players online', types: ['minecraft'], kind: 'number' },
   version: { label: 'Server version', types: ['minecraft'], kind: 'text' },
   oid: { label: 'SNMP value (OID)', types: ['snmp'], kind: 'any', param: 'oid', placeholder: '1.3.6.1.2.1.33.1.4.1.0' },
@@ -108,7 +110,10 @@ const sourceItself = (m, kind) => m.sourceServer === kind
 export function canRead(source, m) {
   if (!m || !FIELDS[source]?.types.includes(m.type)) return false;
   if (m.type === 'zabbix' && source !== 'response' && source !== 'message') return !sourceItself(m, 'zabbix');
-  if (m.type === 'ha_entity' && (source === 'state' || source === 'attribute')) return !sourceItself(m, 'homeassistant');
+  // an entity has a state and attributes; the instance itself, the machine
+  if (m.type === 'ha_entity' && source !== 'response' && source !== 'message') {
+    return (source === 'state' || source === 'attribute') !== sourceItself(m, 'homeassistant');
+  }
   if (source === 'cert') return /^https:/i.test(urlOf(m));
   if (source === 'domain') return isDomainName(hostOf(urlOf(m)));
   return true;
@@ -129,8 +134,9 @@ export function readingName(r) {
   const f = FIELDS[r.source];
   if (!f) return r.source;
   if (r.source === 'interface') return `Interface ${r.name} ${f.fields[r.field]?.label ?? r.field}`;
-  if (r.source === 'resource') return /^(cpu|memory)$/i.test(r.name) ? r.name : `Disk ${r.name}`;
+  if (r.source === 'resource') return /^(cpu|memory|disk\b.*)$/i.test(r.name) ? r.name : `Disk ${r.name}`;
   if (r.source === 'attribute') return `Attribute ${r.key}`;
+  if (r.source === 'fact') return r.key;
   if (r.source === 'oid') return r.oid;
   if (r.source === 'item') return r.key;
   return f.label;

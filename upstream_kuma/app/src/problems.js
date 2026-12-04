@@ -107,11 +107,17 @@ export function readValue(reading, { probe = {}, data = null, ping = null, msg =
       if (k == null || attrs[k] == null) return null;
       return { value: attrs[k], text: `${k}: ${attrs[k]}` };
     }
+    case 'fact': {
+      const facts = data.homeassistant?.facts ?? {};
+      const k = r.key in facts ? r.key : Object.keys(facts).find((x) => sameName(x, r.key));
+      return k == null ? null : { value: facts[k], text: `${k}: ${facts[k]}` };
+    }
     case 'players': return num(data.players?.online, `${data.players?.online}/${data.players?.max} players`);
     case 'version': return data.version ? { value: data.version, text: data.version } : null;
     default:
   }
   if (data.items) return zabbixValue(r, data.items);
+  if (data.homeassistant) return summaryValue(r, data.summary ?? {});
   switch (r.source) {
     case 'cpu': return data.cpu?.load == null ? null : { value: data.cpu.load, text: `CPU ${data.cpu.load}%` };
     case 'memory': {
@@ -199,13 +205,21 @@ function zabbixValue(reading, items) {
     const text = named ? `${named} (${it.value})` : typeof it.value === 'number' ? itemNumber(it.value, it.units, it.key) : String(it.value);
     return { value: it.value, text };
   }
-  const std = standardValues(items);
+  return summaryValue(reading, standardValues(items));
+}
+
+// The same from a summary { cpu, memory, disks (fullest first), uptime }:
+// Zabbix's standard values, a Home Assistant instance's machine.
+function summaryValue(reading, std) {
   switch (reading.source) {
     case 'cpu': return std.cpu == null ? null : { value: std.cpu, text: `CPU ${std.cpu}%` };
     case 'memory': return std.memory == null ? null : { value: std.memory, text: `Memory ${std.memory}%` };
-    case 'disk': return std.disks.length ? { value: std.disks[0].value, text: `${std.disks[0].name} ${std.disks[0].value}% full` } : null;
+    case 'disk': {
+      const worst = [...(std.disks ?? [])].sort((a, b) => b.value - a.value)[0];
+      return worst ? { value: worst.value, text: `${worst.name} ${worst.value}% full` } : null;
+    }
     case 'resource': {
-      const d = std.disks.find((x) => sameName(x.name, reading.name));
+      const d = (std.disks ?? []).find((x) => sameName(x.name, reading.name));
       return d ? { value: d.value, text: `${d.name} ${d.value}% used` } : null;
     }
     case 'uptime': return std.uptime == null ? null : num(round(std.uptime / 3600), upText(std.uptime));
@@ -279,6 +293,14 @@ export function availableReadings(m, snap, last = {}, now = Date.now()) {
     case 'http': ['status', 'size', 'cert', 'domain'].forEach((source) => add({ source })); break;
     case 'dns': add({ source: 'records' }); break;
     case 'ha_entity':
+      if (data.homeassistant) {
+        // the instance itself: the machine it runs on, and what it says about itself
+        ['cpu', 'memory'].forEach((source) => add({ source }));
+        for (const d of data.summary?.disks ?? []) add({ source: 'resource', name: d.name });
+        add({ source: 'uptime' });
+        for (const key of Object.keys(data.homeassistant.facts ?? {})) add({ source: 'fact', key }, 'Home Assistant');
+        break;
+      }
       add({ source: 'state' });
       for (const key of Object.keys(data.attributes ?? {})) add({ source: 'attribute', key }, 'Attributes');
       break;

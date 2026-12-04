@@ -1,6 +1,8 @@
 // Home Assistant in the UI: the monitor form's instance and entity fields,
 // and Settings → Sources' entity picker. (The Sources rows are sources.js.)
-import { h, api, fill, toast } from './util.js';
+import { h, api, fill, toast, fmtAgo, fmtTime } from './util.js';
+import { fmtUptime, fmtBytes, meter } from './snmp.js';
+import { resourceToggle, resourcePanel } from './resources.js';
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -190,4 +192,69 @@ export function haEntityPicker(box, { state, navigate, server: sv, changed }) {
 
   paint();
   return { reload };
+}
+
+// ---- a Home Assistant instance's own monitor: the machine it runs on -------------------
+
+// Its check's data (haSystem() in src/haws.js): { homeassistant: { facts,
+// boot }, status, core, summary: { cpu, memory, disks, uptime }, notes }.
+const isHost = (snap) => Boolean(snap?.data?.homeassistant);
+const pct = (v) => `${Math.round(v * 10) / 10}%`;
+const UPDATE_FACTS = ['Core update', 'OS update', 'Supervisor update'];
+const HOST_FACTS = ['Version', 'Installation type', 'Operating system', 'Board', 'Architecture', 'Hostname', 'Kernel', 'Virtualization', 'Supervisor', 'Healthy', 'Supported', 'Python version', 'Time zone', 'Database', 'Database size'];
+
+// Lines for Flows' details panel.
+export function haHostSummary(m, snap) {
+  if (!isHost(snap)) return snap ? null : h('div', { class: 'snmp-summary' }, h('p', { class: 'muted small' }, 'Loading…'));
+  const { facts } = snap.data.homeassistant;
+  const s = snap.data.summary ?? {};
+  const item = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value));
+  const bar = (v) => h('span', { class: 'snmp-inline' }, meter(v / 100), pct(v));
+  const updates = UPDATE_FACTS.filter((k) => facts[k] && facts[k] !== 'no');
+  return h('div', { class: 'snmp-summary' },
+    h('h4', null, 'Host', h('span', { class: 'muted small' }, ` · ${fmtAgo(snap.at)}`)),
+    h('dl', { class: 'snmp-facts' },
+      facts['Installation type'] ? item('Install', facts['Installation type']) : null,
+      s.cpu != null ? item('CPU', bar(s.cpu)) : null,
+      s.memory != null ? item('Memory', bar(s.memory)) : null,
+      s.disks?.[0] ? item('Disk', bar(s.disks[0].value)) : null,
+      s.uptime != null ? item('Uptime', fmtUptime(s.uptime)) : null,
+      updates.length ? item('Updates', h('span', { class: 'ha-update' }, updates.map((k) => `${k.replace(' update', '')} ${facts[k] === 'yes' ? '' : facts[k]}`.trim()).join(', '))) : null));
+}
+
+// The monitor page's Host and Resources cards. opts: { rerender }
+export function haHostSections(m, snap, opts) {
+  if (!isHost(snap)) {
+    return h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', null, 'Host')),
+      h('p', { class: 'muted' }, snap ? 'Nothing read yet: it is, with the next check.' : 'Loading…'));
+  }
+  const d = snap.data;
+  const { facts } = d.homeassistant;
+  const s = d.summary ?? {};
+  const fact = (label, value, wide = false) => (value == null || value === '' ? null
+    : h('div', { class: `snmp-fact${wide ? ' wide' : ''}` }, h('dt', null, label), h('dd', null, value)));
+  const updates = UPDATE_FACTS.filter((k) => facts[k] != null);
+  const host = h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, 'Host'), h('span', { class: 'muted small' }, `read ${fmtAgo(snap.at)}`)),
+    h('dl', { class: 'snmp-grid' },
+      HOST_FACTS.map((k) => fact(k, facts[k])),
+      d.homeassistant.boot ? fact('Started', h('span', { title: fmtTime(d.homeassistant.boot) }, `${fmtAgo(d.homeassistant.boot)}`)) : null,
+      updates.length ? fact('Updates', h('span', { class: 'zbx-chips' }, updates.map((k) => h('span', { class: `chip box${facts[k] !== 'no' ? ' ha-update' : ''}` },
+        `${k.replace(' update', '')}: ${facts[k] === 'no' ? 'up to date' : facts[k] === 'yes' ? 'update available' : `${facts[k]} available`}`))), true) : null),
+    d.notes?.length ? h('ul', { class: 'snmp-notes' }, d.notes.map((n) => h('li', null, n))) : null);
+
+  const res = [];
+  if (s.cpu != null) res.push({ label: 'CPU', value: s.cpu });
+  if (s.memory != null) res.push({ label: 'Memory', value: s.memory, detail: d.status?.usedMb != null ? `of ${fmtBytes((d.status.usedMb + d.status.freeMb) * 2 ** 20)}` : null });
+  for (const x of s.disks ?? []) res.push({ label: x.name, value: x.value, detail: x.size ? `of ${fmtBytes(x.size)}` : 'used' });
+  if (d.core?.cpu != null) res.push({ label: 'Core CPU', value: d.core.cpu });
+  if (d.core?.memory != null) res.push({ label: 'Core memory', value: d.core.memory, detail: d.core.usage ? `${fmtBytes(d.core.usage)}` : null });
+  const resources = res.length || s.uptime != null ? h('section', { class: 'card' },
+    h('div', { class: 'card-head' }, h('h2', null, 'Resources'), s.uptime != null ? h('span', { class: 'muted small' }, `up ${fmtUptime(s.uptime)}`) : null),
+    res.length ? h('div', { class: 'snmp-res-grid' }, res.map((x) => h('div', resourceToggle('snmp-res', m.id, x.label, opts.rerender),
+      h('div', { class: 'snmp-res-head' }, h('span', null, x.label), h('span', { class: 'muted small' }, `${pct(x.value)}${x.detail ? ` ${x.detail}` : ''}`)),
+      meter(x.value / 100)))) : null,
+    d.core ? h('p', { class: 'muted small' }, 'CPU, Memory and Disk are the whole machine’s; Core CPU and Core memory are Home Assistant’s own share.') : null,
+    resourcePanel(m.id)) : null;
+  return [host, resources];
 }

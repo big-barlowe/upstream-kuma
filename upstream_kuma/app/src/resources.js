@@ -12,6 +12,14 @@ export function resourceValues(type, data) {
   if (type === 'snmp') {
     if (data.cpu) put('CPU', data.cpu.load);
     for (const s of data.storage ?? []) if (s.size > 0) put(s.name, (s.used / s.size) * 100);
+  } else if (type === 'ha_entity') {
+    // a Home Assistant instance: the machine, and Core's own share
+    const s = data.summary ?? {};
+    put('CPU', s.cpu);
+    put('Memory', s.memory);
+    for (const d of s.disks ?? []) put(d.name, d.value);
+    put('Core CPU', data.core?.cpu);
+    put('Core memory', data.core?.memory);
   } else if (type === 'zabbix') {
     const s = data.summary ?? {};
     put('CPU', s.cpu);

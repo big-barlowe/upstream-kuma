@@ -147,7 +147,7 @@ The pulse only shows while the monitor is up; a down monitor already shows red.
   - on any monitor: its **response time** (ms) or its check's **message** (the text on its card);
   - HTTP(S): the **status code**, the **response size**, the **days left** on its certificate or domain (see [Certificate and domain expiry](#certificate-and-domain-expiry));
   - DNS: the **answer** (its records);
-  - Home Assistant: the entity's **state**, or any of its **attributes** by name (`battery_level`);
+  - Home Assistant: the entity's **state**, or any of its **attributes** by name (`battery_level`); for the instance itself, CPU, memory, disk and uptime (below) and any **fact** it reports (*Core update*, *Healthy*, *Version*; see [Home Assistant's host](#home-assistants-host));
   - Minecraft: **players online**, the **server version**;
   - SNMP and Zabbix: **CPU load**, **memory use**, the **fullest disk**, a **disk by name** (`/var`), **uptime** (hours);
   - SNMP: any value by its **OID**, or an **interface** by name: its status, traffic in or out (Mbit/s) or utilization (%);
@@ -266,6 +266,16 @@ Every source but Local can be edited and **Disconnect**ed (not while monitors re
 **Adding monitors from a source.** Under the list, **Add Home Assistant entities** / **Add Zabbix hosts** (pick the source at the top right) lists what the source has: search, filter (by domain or host group), tick what you want and choose where they go: the top level, or under what they depend on. You can move them anywhere afterwards.
 
 **A source supplies its monitors.** Every source has a monitor for itself (made when you first add from it, if there isn't one), drawn in Flows as its mark. It isn't the parent of what it supplies: it can have its own place in the hierarchy (the switch the Zabbix server hangs off), and its hosts or entities sit wherever they belong. When the source is down, what it supplies can't be read: those monitors show as **Source down** (grey, *Source down: Zabbix*), aren't alerted on one by one, and are listed in the source's own alert. Unlike a down monitor, they don't block anything: a check you put under a Zabbix host is still checked, because Zabbix being down says nothing about the host. When the source is back, they're read again straight away (a host that was already down before stays down without a second alert). Supplied monitors carry the source's mark on their card's icon (it warbles while you point at the card or trace it), and their details and page say *Supplied by … source*; the source's details and page list what it **Supplies**, above what it depends on and feeds. A source can't also be the parent of what it supplies.
+
+### Home Assistant's host
+
+The monitor for a Home Assistant instance itself (a Home Assistant monitor with no entity) also reads, with each check, what Home Assistant says about the machine it runs on, through its WebSocket API:
+
+- **CPU and memory** of the whole machine (the numbers on Home Assistant's *Settings → System → Hardware* page). Home Assistant only tells an **administrator**, so the source's token needs to be an admin's; with another, the page says so and shows the rest.
+- **Disk**, **version**, **installation type**, **OS**, **architecture**, **time zone**, **database** and its size (from *System health*).
+- On **Home Assistant OS** and **Supervised** installs: the **board**, **hostname**, **kernel**, **uptime** (since the machine started), the **Supervisor**'s version and whether it's healthy and supported, whether **Core**, **OS** or **Supervisor updates** are available, and **Core's own CPU and memory** (its share of the machine).
+
+Its page gets a **Host** card (those facts, available updates, any notes on what couldn't be read) and a **Resources** card (CPU, memory, disk, Core CPU and Core memory; click one for its history, kept like an SNMP device's). The details panel in Flows shows CPU, memory, disk, uptime and updates, and its card in Flows reads *Home Assistant 2026.11.3 · Home · CPU 12% · Memory 44%*. On its **Readings** card, CPU, memory, disk and uptime take thresholds like any device's, and every fact (*Core update*, *Healthy*, *Version*…) is a reading too: a problem definition *Core update is none of no* opens when an update is out. None of this changes whether it's up, which is still its API answering.
 
 ### Zabbix
 

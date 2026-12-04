@@ -141,9 +141,9 @@ const SOURCE_GROUPS = [
   ['Any monitor', ['response', 'message']],
   ['HTTP(S)', ['status', 'size', 'cert', 'domain']],
   ['DNS', ['records']],
-  ['Home Assistant', ['state', 'attribute']],
+  ['Home Assistant', ['state', 'attribute', 'fact']],
   ['Minecraft', ['players', 'version']],
-  ['SNMP and Zabbix', ['cpu', 'memory', 'disk', 'resource', 'uptime']],
+  ['SNMP, Zabbix and Home Assistant', ['cpu', 'memory', 'disk', 'resource', 'uptime']],
   ['SNMP', ['oid', 'interface']],
   ['Zabbix', ['item']],
 ];
@@ -163,6 +163,7 @@ const SOURCE_NOTE = {
   memory: 'from the SNMP or Zabbix check',
   disk: 'the fullest one',
   uptime: 'since the device last started',
+  fact: 'what Home Assistant says about itself (Version, Core update, Healthy…)',
 };
 // " ms", "%", " days": after a number.
 const unitText = (r) => {
@@ -913,7 +914,7 @@ const stateBadge = (x) => [
 ];
 
 // Groups of readings shown folded (there can be dozens).
-const FOLDED = new Set(['Interfaces', 'Attributes']);
+const FOLDED = new Set(['Interfaces', 'Attributes', 'Home Assistant']);
 const readingsOpen = new Set(); // groups unfolded, kept across redraws
 
 // The monitor page's Readings card: everything the monitor measures
@@ -934,7 +935,9 @@ export function readingsCard(m, readings, watch, { onPick }) {
     return hit;
   });
   const value = (row) => {
-    const t = row.text ?? String(row.value ?? '—');
+    // "Version: 2026.11.3" says its name for alerts; the row already does
+    const full = row.text ?? String(row.value ?? '—');
+    const t = full.startsWith(`${row.name}: `) ? full.slice(row.name.length + 2) : full;
     return h('span', { class: 'open-value', title: t.length > 80 ? t : null }, t.length > 80 ? `${t.slice(0, 79)}…` : t);
   };
   const row = (x) => {

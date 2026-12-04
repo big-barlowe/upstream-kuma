@@ -1,6 +1,7 @@
 import { config, isAddon } from '../config.js';
 import { randomBytes } from 'node:crypto';
 import { netError } from './http.js';
+import { haSystem } from '../haws.js';
 
 // Home Assistant instances (Settings → Sources). Under the add-on, the one it
 // runs in, through the Supervisor (id `supervisor`); standalone, HA_URL and
@@ -84,8 +85,6 @@ export async function haTest(conn, { timeoutMs } = {}) {
 
 const DEAD_STATES = new Set(['unavailable', 'unknown']);
 
-// A Home Assistant monitor: an entity's state, or with no entity the instance
-// itself (up while its API answers).
 // What an entity's check keeps (for problem definitions and the page): its
 // state and its plain attributes (numbers, text, true/false), at most 60.
 const MAX_ATTRS = 60;
@@ -98,6 +97,9 @@ export function entityData(state) {
   return { state: String(state.state), unit: state.attributes?.unit_of_measurement ?? null, attributes };
 }
 
+// A Home Assistant monitor: an entity's state, or with no entity the instance
+// itself (up while its API answers; its data is what it says about the
+// machine it runs on, haSystem() in haws.js).
 export async function checkHaEntity(monitor) {
   const { entityId, expectedState, server } = monitor.config;
   const conn = haFind(server);
@@ -105,7 +107,11 @@ export async function checkHaEntity(monitor) {
   const start = performance.now();
   if (!entityId) {
     const c = await haTest(conn, { timeoutMs });
-    return { ok: true, ping: Math.round(performance.now() - start), msg: `Home Assistant ${c.version}${c.name ? ` · ${c.name}` : ''}` };
+    const ping = Math.round(performance.now() - start);
+    const data = await haSystem(conn, { timeoutMs: Math.min(timeoutMs, 8000) });
+    const s = data.summary;
+    const load = [s.cpu != null ? `CPU ${Math.round(s.cpu)}%` : null, s.memory != null ? `Memory ${Math.round(s.memory)}%` : null].filter(Boolean);
+    return { ok: true, ping, msg: [`Home Assistant ${c.version}`, c.name || null, ...load].filter(Boolean).join(' · '), data };
   }
   let state;
   try {
