@@ -180,7 +180,7 @@ test('up, down, and what the card says', async () => {
   assert.deepEqual(web.data.host.groups, ['Datacenter/Rack 1', 'Linux servers']);
   assert.equal(web.data.zabbix.url, URL_);
   assert.deepEqual(web.data.summary.disks.map((d) => d.name), ['/var', '/']);
-  assert.deepEqual(web.data.down, { tag: 'scope:availability', interfaces: true, severity: 'none' }, 'the default rule');
+  assert.deepEqual(web.data.down, { tag: 'scope:availability', names: [], interfaces: true, severity: 'none' }, 'the default rule');
   // unreachable: down with Zabbix's own error, whatever the problems say
   const printer = await check({ hostId: '102' });
   assert.equal(printer.ok, false);
@@ -199,6 +199,16 @@ test('up, down, and what the card says', async () => {
   const strict = await check({ hostId: '101' });
   assert.equal(strict.ok, false);
   assert.equal(strict.msg, 'Warning: High CPU utilization');
+  // by name instead of by tag: whole names, any case, * for anything
+  hubWith([{ ...LAB, down: { interfaces: false, tag: '', names: ['unavailable by icmp PING'] } }]);
+  assert.equal((await check({ hostId: '102' })).msg, 'Unavailable by ICMP ping');
+  assert.equal((await check({ hostId: '101' })).ok, true, 'other problems don’t count');
+  hubWith([{ ...LAB, down: { interfaces: false, tag: '', names: ['Unavailable'] } }]);
+  assert.equal((await check({ hostId: '102' })).ok, true, 'a part of the name isn’t enough');
+  hubWith([{ ...LAB, down: { interfaces: false, tag: '', names: ['Unavailable by *'] } }]);
+  assert.equal((await check({ hostId: '102' })).ok, false);
+  hubWith([{ ...LAB, down: { interfaces: false, tag: '', names: ['High CPU (utilization)', 'High CPU *'] } }]);
+  assert.equal((await check({ hostId: '101' })).msg, 'High CPU utilization', 'brackets are plain text, the wildcard matches');
   // a tag name alone takes any value (web-01's problem is scope:performance)
   hubWith([{ ...LAB, down: { tag: 'Scope' } }]);
   assert.equal((await check({ hostId: '101' })).msg, 'High CPU utilization');
@@ -241,7 +251,7 @@ test('problem definitions read Zabbix items', async () => {
   assert.deepEqual(evaluate(p([{ source: 'item', key: 'agent.version', op: 'in', values: ['7.0.5'] }]), web), { state: 'open', value: '7.0.5', reading: 0 });
   // an OID or an unsupported item isn't there: the next reading answers
   assert.deepEqual(evaluate(p([{ source: 'oid', oid: '1.3.6.1.2.1.1.3.0', op: '>', value: 1 }, { source: 'item', key: 'custom.broken', op: '>', value: 1 }, { source: 'item', key: 'icmppingsec', op: '>', value: 0.01 }]), web),
-    { state: 'open', value: '0.0123 s', reading: 2 });
+    { state: 'open', value: '12.3 ms', reading: 2 });
 });
 
 // ---- routes -----------------------------------------------------------------------------
@@ -349,7 +359,7 @@ test('a value problem watches Zabbix monitors and opens on an item', async () =>
   await engine.idle();
   const watch = await call('GET', `/api/monitors/${web}/problems`);
   assert.equal(watch[0].state, 'open');
-  assert.equal(watch[0].value, '93.2 %');
+  assert.equal(watch[0].value, '93.2%');
   const alert = (await call('GET', '/api/alerts')).find((a) => a.kind === 'problem');
   assert.deepEqual([alert.monitorId, alert.title], [web, 'Warning: Web server 01 – CPU busy']);
   const cov = (await call('GET', '/api/problems')).find((p) => p.id === def.id).coverage;
@@ -392,11 +402,13 @@ test('a Zabbix that refuses the connection says so', async () => {
 test('down rules are the server’s, saved with it and taken from 0.27 monitors', async () => {
   const { call } = setup();
   const { id } = await call('POST', '/api/zabbix/servers', { name: 'Lab', url: URL_, token: TOKEN });
-  assert.deepEqual((await call('GET', '/api/zabbix')).servers[0].down, { tag: 'scope:availability', interfaces: true, severity: 'none' });
+  assert.deepEqual((await call('GET', '/api/zabbix')).servers[0].down, { tag: 'scope:availability', names: [], interfaces: true, severity: 'none' });
   z.calls = [];
+  await call('PUT', `/api/zabbix/servers/${id}`, { down: { tag: '', names: '  Unavailable by ICMP   ping\n\nunavailable by icmp ping\nZabbix agent is not available ' } });
+  assert.deepEqual((await call('GET', '/api/zabbix')).servers[0].down.names, ['Unavailable by ICMP ping', 'Zabbix agent is not available'], 'names: trimmed, squeezed, one of each');
   await call('PUT', `/api/zabbix/servers/${id}`, { down: { tag: ' scope : availability ', interfaces: false, severity: 'high' } });
   assert.equal(z.calls.length, 0, 'a new rule needs no connection test');
-  assert.deepEqual((await call('GET', '/api/zabbix')).servers[0].down, { tag: 'scope:availability', interfaces: false, severity: 'high' });
+  assert.deepEqual((await call('GET', '/api/zabbix')).servers[0].down, { tag: 'scope:availability', names: [], interfaces: false, severity: 'high' });
 
   // 0.27 kept it per monitor: a server without a rule takes what most of its monitors had
   const store = new Store(':memory:');
@@ -406,7 +418,7 @@ test('down rules are the server’s, saved with it and taken from 0.27 monitors'
   }
   const engine = new Engine({ store, checkers, notify: async () => [], schedule: () => null, cancel: () => {}, jitter: () => 0.5 });
   createApi({ store, engine, icons: { describe: () => null, sync: () => {}, hasUpload: () => false, saveUpload: () => {} }, auth: new Auth({ store, mode: 'off' }), zabbix: new ZabbixHub({ delay: 5 }) });
-  assert.deepEqual(store.getSetting('zabbix').servers[0].down, { tag: 'scope:availability', interfaces: false, severity: 'high' });
+  assert.deepEqual(store.getSetting('zabbix').servers[0].down, { tag: 'scope:availability', names: [], interfaces: false, severity: 'high' });
 });
 
 test('items pinned to a host’s page are display settings, kept by CSV', async () => {

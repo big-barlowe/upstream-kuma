@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.30.0
+
+- **A problem definition can watch anything a monitor measures.** New readings: response time and the check's message on any monitor; an HTTP(S) monitor's status code and response size; a DNS monitor's answer; a Home Assistant entity's state and any of its attributes; a Minecraft server's players and version; uptime and any disk by name on SNMP and Zabbix monitors; an SNMP interface's status, traffic in and out, and utilization. They join SNMP values, Zabbix items, CPU, memory and the fullest disk.
+- **Tests on text**: *contains* and *doesn't contain*, beside *is one of* and *is none of* (which now take text too), for things that report a word rather than a number. A number test on something that isn't a number right now counts as can't be read, not OK.
+- **A Readings card on every monitor's page** (it replaces Monitored data): everything the monitor measures, its value now, the definitions watching it, and **+ Problem** to make a definition from it right there, with a name, severity and whether it's for only this monitor, the monitors tagged like it or every monitor it can read.
+- **Definitions can be for monitors picked by name**, as well as by tag. The tag expression (Advanced) can also name monitor types, as Flows' filter does: `Home & type:snmp`.
+- New ready-made definition: **Slow response** (a second or more, three checks in a row).
+- Zabbix values in readings and alerts are shown as on the host's page (*1.47*, *15.79%*, *6.2 GiB*, *182 Mbps*, *41d 7h*), not raw (*22.0006 %*), and response times under 10 ms keep a decimal (*0.4 ms*, was *0 ms*).
+- **Certificate and domain expiry for HTTP(S) monitors.** Every check also reads the site's TLS certificate (when it expires, the issuer, the names it covers) and when its domain's registration expires (asked of the domain's registry over RDAP, or whois for the few without it, twice a day at most, and only for the registered domain, never the full address). Both show on the monitor's page in a new **Certificate & domain** card and in its details panel in Flows.
+- **Problem definitions can watch them**: new readings *Certificate expiry (days left)* and *Domain expiry (days left)*, and two ready-made definitions, **Certificate expiring** (fewer than 14 days left) and **Domain expiring** (fewer than 30).
+- A problem definition now watches only the monitors one of its readings fits: a CPU definition with no tags covers SNMP and Zabbix monitors, a certificate one HTTPS monitors.
+- **A Zabbix host can be down by its problems' names.** A server's rule (Settings → Sources, **Edit**) has a new choice, *while it has an open problem named*, with a list of names, one per line: *Unavailable by ICMP ping*, say. Names are matched whole and not case-sensitive, and `*` stands for anything (*Interface \*: Link down*). Use it with the `scope:availability` tag, or untick the tag to go by these names alone: some templates tag interface problems `scope:availability` too, which made hosts with a flapping port count as down.
+
 ## 0.29.0
 
 - **A source supplies its monitors instead of being their parent.** A Zabbix host is read through its Zabbix server, and a Home Assistant entity through its instance, but what you put under the host depends on the host, not on Zabbix. So the source's monitor is no longer above them: when it's down, what it supplies shows as **Source down** (grey, listed in the source's alert, no alert of its own) and blocks nothing, so the checks under a Zabbix host keep running. When the source is back they're read again at once, and a host that was already down doesn't alert a second time.

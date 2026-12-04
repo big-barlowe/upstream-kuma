@@ -28,16 +28,35 @@ export const DOWN_SEVERITIES = ['none', ...SEVERITIES.slice(1)];
 //   value; blank = off);
 // - `interfaces`: Zabbix can't reach its main interfaces (passive agent,
 //   SNMP, IPMI, JMX; hosts with none of those are never "unreachable");
+// - `names`: an open problem with one of these names (whole name, not
+//   case-sensitive, `*` = anything: "Interface *: Link down"), for when a
+//   tag is too broad (templates also tag some interface problems
+//   scope:availability);
 // - `severity`: an open problem at least this bad.
 // Suppressed problems (maintenance) never count.
-export const DOWN_DEFAULT = { tag: 'scope:availability', interfaces: true, severity: 'none' };
+export const DOWN_DEFAULT = { tag: 'scope:availability', names: [], interfaces: true, severity: 'none' };
+export const MAX_DOWN_NAMES = 20;
 export function normalizeDown(d) {
   const x = d && typeof d === 'object' ? d : {};
+  const list = Array.isArray(x.names) ? x.names : typeof x.names === 'string' ? x.names.split('\n') : [];
+  const names = [];
+  for (const n of list) {
+    const v = String(n ?? '').trim().replace(/\s+/g, ' ').slice(0, 200);
+    if (v && !names.some((y) => y.toLowerCase() === v.toLowerCase())) names.push(v);
+  }
   return {
     tag: String(x.tag ?? DOWN_DEFAULT.tag).trim().replace(/\s*:\s*/, ':').slice(0, 200),
+    names: names.slice(0, MAX_DOWN_NAMES),
     interfaces: x.interfaces !== false && x.interfaces !== 'false',
     severity: DOWN_SEVERITIES.includes(x.severity) ? x.severity : 'none',
   };
+}
+// A problem's name against a rule's names: whole name, not case-sensitive
+// (spaces squeezed), `*` matching anything.
+export function hasName(name, names) {
+  if (!names?.length) return false;
+  const n = String(name ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+  return names.some((w) => new RegExp(`^${w.toLowerCase().split('*').map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`, 's').test(n));
 }
 // A problem's tags ("tag:value" or "tag") against a rule's: "tag:value"
 // matches exactly, "tag" any value of it. Not case-sensitive.

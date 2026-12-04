@@ -138,5 +138,10 @@ export async function checkMinecraft(monitor) {
   const { status, ping } = await minecraftStatus(monitor.config, monitor.timeout * 1000);
   const players = status.players ? `${status.players.online}/${status.players.max} players` : null;
   const version = status.version?.name ? clean(status.version.name).slice(0, 40) : null;
-  return { ok: true, ping, msg: [players, version].filter(Boolean).join(' · ') || 'Status OK' };
+  const data = {
+    players: status.players ? { online: Number(status.players.online) || 0, max: Number(status.players.max) || 0 } : null,
+    version: version ?? null,
+    motd: clean(status.description ?? '').slice(0, 200) || null,
+  };
+  return { ok: true, ping, msg: [players, version].filter(Boolean).join(' · ') || 'Status OK', data };
 }

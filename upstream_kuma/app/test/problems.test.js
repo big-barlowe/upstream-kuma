@@ -193,6 +193,7 @@ test('checks in a row, unknown values, monitors going down, and leaving the tag'
   await again.idle();
   assert.equal(again.openProblems().filter((x) => x.problemId === p.id).length, 1);
   t.store.setMonitorTags(t.ids['UPS 1'], []);
+  again.touch(); // as the tag routes do
   assert.equal(again.openProblems().filter((x) => x.problemId === p.id).length, 0);
   const n = t.sent.length;
   await again.check(t.ids['UPS 1']);
@@ -264,9 +265,9 @@ test('a reading can be kept to one model (sysObjectID) or to certain monitors', 
     { source: 'oid', oid: odd, op: 'in', values: [1], where: { monitorIds: [7] } },
   ] } };
   const res = (sys) => ({ probe: { [odd]: { value: 2, text: '2' } }, data: { system: { objectId: sys } } });
-  assert.equal(evaluate(p, res('1.3.6.1.4.1.99999.1'), { id: 3 }).state, 'open');
-  assert.deepEqual(evaluate(p, res('1.3.6.1.4.1.318.1'), { id: 7 }), { state: 'ok', value: '2', reading: 1 });
-  assert.equal(evaluate(p, res('1.3.6.1.4.1.318.1'), { id: 3 }).state, 'unknown');
+  assert.equal(evaluate(p, res('1.3.6.1.4.1.99999.1'), { id: 3, type: 'snmp' }).state, 'open');
+  assert.deepEqual(evaluate(p, res('1.3.6.1.4.1.318.1'), { id: 7, type: 'snmp' }), { state: 'ok', value: '2', reading: 1 });
+  assert.equal(evaluate(p, res('1.3.6.1.4.1.318.1'), { id: 3, type: 'snmp' }).state, 'unknown');
 
   const t = setup();
   const body = (where) => ({ name: 'Odd', severity: 'info', config: { readings: [{ source: 'oid', oid: odd, op: 'in', values: [1], where }] } });

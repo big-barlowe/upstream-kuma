@@ -3,7 +3,7 @@
 // normalizeDown() in zabbix.js), the same for every host of that server.
 // Without a host, the monitor is the Zabbix server itself: up while the API
 // answers and takes the token.
-import { zabbixHub, availability, standardValues, frontendUrl, normalizeDown, hasTag, SEVERITIES, SEVERITY_LABEL } from '../zabbix.js';
+import { zabbixHub, availability, standardValues, frontendUrl, normalizeDown, hasTag, hasName, SEVERITIES, SEVERITY_LABEL } from '../zabbix.js';
 
 const MAX_PROBLEMS = 200;
 const cut = (s, n = 160) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -35,7 +35,7 @@ export async function checkZabbix(monitor) {
     return { ok: false, ping, msg: cut(`Zabbix can’t reach it${err ? `: ${err}` : ''}`), data };
   }
   const live = problems.filter((p) => !p.suppressed).sort((a, b) => b.severity - a.severity || b.since - a.since);
-  const tagged = live.filter((p) => hasTag(p.tags, rule.tag));
+  const tagged = live.filter((p) => hasTag(p.tags, rule.tag) || hasName(p.name, rule.names));
   if (tagged.length) {
     return { ok: false, ping, msg: cut(`${tagged[0].name}${tagged.length > 1 ? ` (+${tagged.length - 1} more)` : ''}`), data };
   }

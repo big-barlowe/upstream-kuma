@@ -1,5 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
+import { domains } from '../domain.js';
+import { hostOf, isDomainName } from '../../public/js/readings.js';
 
 const MAX_BODY = 1024 * 1024;
 const MAX_REDIRECTS = 5;
@@ -35,9 +37,34 @@ export function netError(err, host) {
   return Object.assign(new Error(`${NET_ERRORS[code] ?? code ?? 'Connection failed'} (${host})`), { code });
 }
 
-// Resolves { code, headers, url (after redirects), body: Buffer, size }. The
-// body is truncated to `opts.maxBody`; `size` is the full length.
-export function request(url, opts, redirectsLeft = MAX_REDIRECTS) {
+// The certificate a TLS socket was shown, as a check keeps it.
+const one = (v) => (Array.isArray(v) ? v[0] : v) || null;
+export function certInfo(socket, host) {
+  const c = socket?.getPeerCertificate?.();
+  if (!c?.valid_to) return null;
+  const names = String(c.subjectaltname ?? '').split(/,\s*/).filter((x) => x.startsWith('DNS:')).map((x) => x.slice(4));
+  return {
+    host,
+    subject: one(c.subject?.CN) ?? names[0] ?? null,
+    issuer: one(c.issuer?.O) ?? one(c.issuer?.CN),
+    validFrom: Date.parse(c.valid_from),
+    validTo: Date.parse(c.valid_to),
+    names: names.slice(0, 50),
+    serial: c.serialNumber ?? null,
+    fingerprint: c.fingerprint256 ?? null,
+    trusted: socket.authorized !== false,
+    error: socket.authorized === false ? String(socket.authorizationError ?? '') || undefined : undefined,
+  };
+}
+
+// No TLS session reuse: a resumed session doesn't send the certificate
+// again, so the check couldn't read it (connections are still kept alive).
+const httpsAgent = new https.Agent({ keepAlive: true, maxCachedSessions: 0 });
+
+// Resolves { code, headers, url (after redirects), body: Buffer, size, cert }.
+// The body is truncated to `opts.maxBody`; `size` is the full length; `cert`
+// is the first HTTPS hop's certificate (certInfo()).
+export function request(url, opts, redirectsLeft = MAX_REDIRECTS, cert = null) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const lib = u.protocol === 'https:' ? https : http;
@@ -46,11 +73,13 @@ export function request(url, opts, redirectsLeft = MAX_REDIRECTS) {
       headers: { 'User-Agent': 'UpstreamKuma/1.0', Accept: '*/*', ...opts.headers },
       rejectUnauthorized: !opts.ignoreTls,
       timeout: opts.timeoutMs,
+      ...(u.protocol === 'https:' ? { agent: httpsAgent } : {}),
     }, (res) => {
       const code = res.statusCode;
+      if (!cert && u.protocol === 'https:') cert = certInfo(res.socket, u.hostname);
       if (code >= 300 && code < 400 && res.headers.location && redirectsLeft > 0) {
         res.resume();
-        resolve(request(new URL(res.headers.location, u).toString(), opts, redirectsLeft - 1));
+        resolve(request(new URL(res.headers.location, u).toString(), opts, redirectsLeft - 1, cert));
         return;
       }
       const max = opts.maxBody ?? MAX_BODY;
@@ -60,7 +89,7 @@ export function request(url, opts, redirectsLeft = MAX_REDIRECTS) {
         if (size < max) chunks.push(c);
         size += c.length;
       });
-      res.on('end', () => resolve({ code, headers: res.headers, url, body: Buffer.concat(chunks).subarray(0, max), size }));
+      res.on('end', () => resolve({ code, headers: res.headers, url, body: Buffer.concat(chunks).subarray(0, max), size, cert }));
       res.on('error', reject);
     });
     req.on('timeout', () => req.destroy(new Error(`Timed out after ${opts.timeoutMs / 1000}s`)));
@@ -70,7 +99,24 @@ export function request(url, opts, redirectsLeft = MAX_REDIRECTS) {
   });
 }
 
-export async function checkHttp(monitor) {
+// How long a check waits for a domain lookup; a slower one finishes in the
+// background and the next check has it.
+export const DOMAIN_WAIT_MS = 4000;
+
+// `data` for the page and problem definitions: the certificate (tls) and the
+// domain's registration (domain), each null when there's none to read.
+async function expiryData(c, res, previous) {
+  const host = hostOf(c.url);
+  let domain = null;
+  if (isDomainName(host)) {
+    const d = domains();
+    if (previous?.domain) d.seed(previous.domain); // after a restart
+    domain = d.fresh(host) ? d.cached(host) : await Promise.race([d.lookup(host), new Promise((r) => setTimeout(r, DOMAIN_WAIT_MS).unref?.())]) ?? d.cached(host);
+  }
+  return { tls: res.cert ?? null, domain };
+}
+
+export async function checkHttp(monitor, { previous } = {}) {
   const c = monitor.config;
   if (!c.url) throw new Error('No URL configured');
   let headers = {};
@@ -91,9 +137,10 @@ export async function checkHttp(monitor) {
   }, MAX_REDIRECTS);
   const ping = Math.round(performance.now() - start);
   const body = res.body.toString('utf8');
+  const data = { http: { code: res.code, size: res.size }, ...(await expiryData(c, res, previous)) };
 
   if (!parseStatusCodes(c.acceptedCodes)(res.code)) {
-    return { ok: false, ping, msg: `HTTP ${res.code}` };
+    return { ok: false, ping, msg: `HTTP ${res.code}`, data };
   }
   if (c.keyword) {
     const found = body.includes(c.keyword);
@@ -102,8 +149,9 @@ export async function checkHttp(monitor) {
         ok: false,
         ping,
         msg: c.invertKeyword ? `Keyword "${c.keyword}" is present` : `Keyword "${c.keyword}" not found`,
+        data,
       };
     }
   }
-  return { ok: true, ping, msg: `HTTP ${res.code}` };
+  return { ok: true, ping, msg: `HTTP ${res.code}`, data };
 }

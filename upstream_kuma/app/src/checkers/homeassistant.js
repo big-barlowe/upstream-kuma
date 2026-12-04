@@ -86,6 +86,18 @@ const DEAD_STATES = new Set(['unavailable', 'unknown']);
 
 // A Home Assistant monitor: an entity's state, or with no entity the instance
 // itself (up while its API answers).
+// What an entity's check keeps (for problem definitions and the page): its
+// state and its plain attributes (numbers, text, true/false), at most 60.
+const MAX_ATTRS = 60;
+export function entityData(state) {
+  const attributes = {};
+  for (const [k, v] of Object.entries(state.attributes ?? {})) {
+    if (Object.keys(attributes).length >= MAX_ATTRS) break;
+    if (typeof v === 'number' || typeof v === 'boolean' || (typeof v === 'string' && v.length <= 200)) attributes[k] = v;
+  }
+  return { state: String(state.state), unit: state.attributes?.unit_of_measurement ?? null, attributes };
+}
+
 export async function checkHaEntity(monitor) {
   const { entityId, expectedState, server } = monitor.config;
   const conn = haFind(server);
@@ -104,11 +116,12 @@ export async function checkHaEntity(monitor) {
   }
   const ping = Math.round(performance.now() - start);
   const value = String(state.state);
+  const data = entityData(state);
   if (expectedState) {
     const wanted = expectedState.split(',').map((s) => s.trim().toLowerCase());
     const ok = wanted.includes(value.toLowerCase());
-    return { ok, ping, msg: ok ? `State: ${value}` : `State is "${value}", expected ${expectedState}` };
+    return { ok, ping, msg: ok ? `State: ${value}` : `State is "${value}", expected ${expectedState}`, data };
   }
   const ok = !DEAD_STATES.has(value);
-  return { ok, ping, msg: `State: ${value}` };
+  return { ok, ping, msg: `State: ${value}`, data };
 }

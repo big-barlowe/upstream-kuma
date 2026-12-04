@@ -10,7 +10,7 @@ import { DISPLAY_KEYS, snmpBrowse } from './checkers/snmp.js';
 import { isOid } from './snmp.js';
 import { buildLibrary, mibLibrary, parseMib, setMibLibrary, splitModules } from './mib.js';
 import { parseTagExpr, renameInExpr } from '../public/js/filter.js';
-import { normalizeValueProblem, inScope, readable, SEVERITIES } from './problems.js';
+import { normalizeValueProblem, scopeTester, watcher, readable, availableReadings, SEVERITIES } from './problems.js';
 import { ZabbixHub, setZabbixHub, newServerId, apiUrl, normalizeDown, DOWN_DEFAULT } from './zabbix.js';
 import { RESOURCE_EVERY } from './resources.js';
 import { supplierMap } from './engine.js';
@@ -905,6 +905,9 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   // for each watched monitor that has been read, and `waiting` for the rest
   // (SNMP or Zabbix monitors not checked since), `notSnmp` for tagged monitors that
   // can't be read at all.
+  // Whether a definition picks its monitors (by name or tag) rather than
+  // taking every one it can read; those it picks but can't read are listed.
+  const scoped = (p) => Boolean(p.config.tagExpr || p.config.tagIds?.length || p.config.monitorIds?.length);
   const problemsWithCoverage = () => {
     const tags = store.listTags();
     const tagMap = store.monitorTagMap();
@@ -913,11 +916,14 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
       if (p.kind !== 'value') return p;
       const watched = [];
       const notSnmp = [];
-      const tagged = p.config.tagExpr || p.config.tagIds.length;
+      const picked = scoped(p);
+      const scope = scopeTester(p, tags);
+      const reads = watcher(p, tags);
       for (const m of engine.monitors.values()) {
-        if (!m.active || m.type === 'group' || !inScope(p, tagMap.get(m.id) ?? [], tags)) continue;
-        if (readable(m)) watched.push(m.id);
-        else if (tagged) notSnmp.push(m.id);
+        const mine = tagMap.get(m.id) ?? [];
+        if (!m.active || m.type === 'group' || !scope(m, mine)) continue;
+        if (reads(m, mine)) watched.push(m.id);
+        else if (picked) notSnmp.push(m.id);
       }
       const known = new Map(state.filter((x) => x.problemId === p.id).map((x) => [x.monitorId, x]));
       return {
@@ -937,7 +943,8 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
   const watchedBy = (p) => {
     const tags = store.listTags();
     const tagMap = store.monitorTagMap();
-    return store.listMonitors().filter((m) => readable(m) && inScope(p, tagMap.get(m.id) ?? [], tags)).map((m) => m.id);
+    const reads = watcher(p, tags);
+    return store.listMonitors().filter((m) => reads(m, tagMap.get(m.id) ?? [])).map((m) => m.id);
   };
 
   route('GET', '/api/problems', () => problemsWithCoverage());
@@ -954,17 +961,26 @@ export function createApi({ store, engine, icons, auth, oidc = new Oidc({ store 
     const mine = store.monitorTagMap().get(m.id) ?? [];
     const state = new Map(engine.problemState().filter((x) => x.monitorId === m.id).map((x) => [x.problemId, x]));
     return store.listProblems()
-      .filter((p) => p.kind === 'value' && inScope(p, mine, tags) && (readable(m) || p.config.tagExpr || p.config.tagIds.length))
-      .map((p) => {
+      .map((p) => ({ p, reads: p.kind === 'value' && watcher(p, tags)(m, mine) }))
+      .filter(({ p, reads }) => reads || (p.kind === 'value' && scoped(p) && scopeTester(p, tags)(m, mine)))
+      .map(({ p, reads }) => {
         const x = state.get(p.id);
         return {
           problem: { id: p.id, name: p.name, severity: p.severity, readings: p.config.readings, checks: p.config.checks },
-          state: !readable(m) ? 'notSnmp' : x?.state ?? 'waiting',
+          state: !reads ? 'notSnmp' : x?.state ?? 'waiting',
           since: x?.since ?? null,
           value: x?.value ?? '',
           reading: x?.reading ?? null,
         };
       });
+  }, 'view');
+
+  // Everything a monitor measures now, for its page's Readings card (each
+  // can become a problem definition): availableReadings() in problems.js.
+  route('GET', '/api/monitors/:id/readings', ({ params, view }) => {
+    const m = seeMonitor(params.id, view());
+    const rt = engine.runtime.get(m.id);
+    return availableReadings(m, store.getMonitorData(m.id)?.data ?? null, { ping: rt?.ping, msg: rt?.msg });
   }, 'view');
 
   route('POST', '/api/problems', ({ body, who }) => record(who, () => {

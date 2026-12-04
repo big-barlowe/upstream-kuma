@@ -843,6 +843,27 @@ button.tag-pill:hover { border-color: var(--tag); background: color-mix(in srgb,
 .snmp-grid dt { color: var(--faint); font-size: 0.75rem; }
 .snmp-grid dd { margin: 2px 0 0; overflow-wrap: anywhere; }
 .snmp-grid > .wide { grid-column: 1 / -1; }
+/* the monitor page's Readings card, and a definition's scope */
+.readings-table td { vertical-align: middle; }
+.readings-table .reading-name { display: inline-flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.readings-table .reading-name.labelled { flex-direction: column; gap: 2px; }
+.readings-table .reading-name.labelled code { font-size: 0.75rem; color: var(--faint); overflow-wrap: anywhere; }
+.readings-table .reading-add { text-align: right; width: 1%; white-space: nowrap; }
+.readings-table .open-value { overflow-wrap: anywhere; }
+.reading-defs { display: flex; flex-direction: column; gap: 4px; }
+.reading-def { font-size: 0.8rem; }
+.readings-group { margin-top: 10px; }
+.readings-group > summary { cursor: pointer; font-weight: 600; font-size: 0.85rem; padding: 4px 0; }
+.readings-sub { margin: 16px 0 6px; font-size: 0.9rem; }
+.scope-mons { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.scope-mons .adder { width: auto; max-width: 100%; }
+.scope-sum { margin: 6px 0 0; }
+.problem-scope-mons { display: inline-flex; flex-wrap: wrap; gap: 4px; vertical-align: middle; }
+.chip.gone { border-style: dashed; opacity: 0.7; }
+.pick-new { display: grid; gap: 4px; }
+.http-expiry-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px 28px; }
+.http-expiry-grid h4 { margin: 0 0 10px; font-size: 0.85rem; color: var(--muted); font-weight: 600; }
+.http-expiry-grid .chip.mono { font-family: var(--mono); font-size: 0.78rem; }
 .snmp-head { justify-content: flex-start; }
 .snmp-head-right { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .snmp-ctls { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: middle; }
@@ -1552,6 +1573,8 @@ table.zbx-hosts { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 .zbx-down .zbx-sev-field { margin-top: 2px; padding-left: 26px; }
 .zbx-down .check { flex-wrap: wrap; }
 .zbx-tag-input { width: 14em; max-width: 100%; }
+.zbx-names-field { padding-left: 26px; }
+.zbx-names-input { width: 100%; max-width: 28em; min-height: 4.2em; resize: vertical; font: inherit; }
 .zbx-add-row .check { align-items: center; }
 .zbx-add-row input[type=number] { width: 90px; }
 

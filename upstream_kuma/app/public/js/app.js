@@ -9,8 +9,9 @@ import { parseTagExpr, exprName } from './filter.js';
 import { snmpSnapshot, snmpSummary, snmpSections, renderSnmpBrowser, mibLibraryCard } from './snmp.js';
 import { historySection } from './history.js';
 import { zabbixSnapshot, zabbixSummary, zabbixSections, renderZabbixItems } from './zabbix.js';
+import { httpSummary, httpSections } from './http.js';
 import { renderSources } from './sources.js';
-import { monitorSeverity, unresolvedTable, sevBadge, SEVERITIES, monitoredData, renderProblemDefinitions } from './problems.js';
+import { monitorSeverity, unresolvedTable, sevBadge, SEVERITIES, readingsCard, pickValueDialog, renderProblemDefinitions } from './problems.js';
 import { renderUsers, renderAccount } from './users.js';
 import { renderActions, refreshActions } from './actions.js';
 
@@ -1775,6 +1776,7 @@ function renderInfo() {
     m.description ? h('p', { class: 'muted small' }, m.description) : null,
     m.type === 'snmp' ? snmpSummary(m, snmpSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
     m.type === 'zabbix' ? zabbixSummary(m, zabbixSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
+    m.type === 'http' ? httpSummary(m, snmpSnapshot(m.id, m.lastCheck, () => ui.info === m.id && renderInfo())) : null,
     tagLine(m, { cls: 'info-tags' }),
     m.type === 'group' ? null : [
       h('dl', { class: 'info-stats' },
@@ -1820,7 +1822,7 @@ async function renderDetail(id, isUpdate = false) {
     if (state.loaded) fill(main, h('div', { class: 'card' }, h('p', null, 'Monitor not found.'), h('a', { href: '#/' }, 'Back to Flows')));
     return;
   }
-  if (detailCache.id !== id) detailCache = { id, at: 0, uptime: null, events: [], chartKey: '', watch: null, watchKey: '' };
+  if (detailCache.id !== id) detailCache = { id, at: 0, uptime: null, events: [], chartKey: '', watch: null, watchKey: '', readings: null };
   const stale = Date.now() - detailCache.at > 15000 || !isUpdate;
 
   let chartBox = main.querySelector('.detail .rt-box');
@@ -1926,6 +1928,8 @@ async function renderDetail(id, isUpdate = false) {
       rerender: () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true),
     }) : null,
 
+    m.type === 'http' ? httpSections(m, snmpSnapshot(m.id, m.lastCheck, () => ui.route?.name === 'monitor' && ui.route.id === id && renderDetail(id, true))) : null,
+
     m.type === 'group' ? null : h('section', { class: 'card' },
       h('div', { class: 'card-head' },
         h('h2', null, 'Response time'),
@@ -1944,7 +1948,17 @@ async function renderDetail(id, isUpdate = false) {
         h('div', { class: 'rel' }, h('h4', null, h('span', { class: 'rel-icon down' }, '↓'), 'Dependent monitors'), relChips(kids),
           allDown > kids.length ? h('p', { class: 'muted small' }, `${allDown} monitors downstream in total.`) : null))),
 
-    monitoredData(detailCache.watch, m),
+    m.type === 'group' ? null : readingsCard(m, detailCache.readings, detailCache.watch, {
+      onPick: (entry) => pickValueDialog({
+        monitor: m,
+        entry,
+        navigate: go,
+        onDone: () => {
+          detailCache.watchKey = ''; // fetch what watches it again
+          renderDetail(id, true);
+        },
+      }),
+    }),
 
     h('section', { class: 'card' },
       h('div', { class: 'card-head' }, h('h2', null, 'Events')),
@@ -1954,18 +1968,21 @@ async function renderDetail(id, isUpdate = false) {
   const watchKey = `${m.lastCheck}:${m.tags.join()}:${JSON.stringify(state.problems)}`;
   if (detailCache.watchKey !== watchKey && !stale) {
     detailCache.watchKey = watchKey;
-    api(`monitors/${id}/problems`).then((list) => {
-      if (ui.route?.id !== id || JSON.stringify(list) === JSON.stringify(detailCache.watch)) return;
+    Promise.all([api(`monitors/${id}/problems`), m.type === 'group' ? null : api(`monitors/${id}/readings`)]).then(([list, readings]) => {
+      if (ui.route?.id !== id || JSON.stringify([list, readings]) === JSON.stringify([detailCache.watch, detailCache.readings])) return;
       detailCache.watch = list;
+      detailCache.readings = readings;
       renderDetail(id, true);
     }).catch(() => {});
   }
   if (stale) {
     detailCache.at = Date.now();
     detailCache.watchKey = watchKey;
-    const [uptime, events, watch] = await Promise.all([api(`monitors/${id}/uptime`), api(`monitors/${id}/events`), api(`monitors/${id}/problems`)]).catch(() => [null, [], null]);
+    const [uptime, events, watch, readings] = await Promise.all([api(`monitors/${id}/uptime`), api(`monitors/${id}/events`), api(`monitors/${id}/problems`),
+      m.type === 'group' ? null : api(`monitors/${id}/readings`)]).catch(() => [null, [], null, null]);
     if (ui.route?.id !== id) return;
     detailCache.watch = watch;
+    detailCache.readings = readings;
     detailCache.uptime = uptime;
     detailCache.events = events;
     return renderDetail(id, true);

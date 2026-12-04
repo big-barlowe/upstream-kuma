@@ -21,9 +21,11 @@ export const SEVERITIES = {
 
 // { test(tagIds) } or { error } for a rule that cannot match anything any
 // more (its tags were deleted, or its expression no longer parses).
-export function ruleTagTest(rule, tags) {
+// `types`: the monitor types an expression may name (`type:http`, problem
+// definitions' scopes); then the test takes (tagIds, type).
+export function ruleTagTest(rule, tags, { types = null } = {}) {
   if (rule.tagExpr) {
-    const expr = parseTagExpr(rule.tagExpr, tags);
+    const expr = parseTagExpr(rule.tagExpr, tags, { types });
     if (!expr) return { test: () => true, all: true };
     return expr.error ? { error: expr.error } : { test: expr.test };
   }

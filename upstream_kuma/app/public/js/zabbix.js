@@ -200,8 +200,11 @@ export function zabbixSections(m, snap, opts) {
 export function downText(rule, host = false) {
   if (!rule) return host ? 'When it counts as down is set on its Zabbix server, in Settings → Sources.' : '';
   const sev = rule.severity ?? 'none';
+  const names = rule.names ?? [];
+  const quoted = names.map((n) => `“${n}”`);
   const parts = [
     rule.tag ? `while it has a problem tagged ${rule.tag}` : null,
+    !names.length ? null : `while it has a problem named ${names.length <= 3 ? (quoted.length > 1 ? `${quoted.slice(0, -1).join(', ')} or ${quoted.at(-1)}` : quoted[0]) : `${quoted.slice(0, 2).join(', ')} or one of ${names.length - 2} more names`}`,
     rule.interfaces ? 'when Zabbix can’t reach its interfaces' : null,
     sev === 'none' ? null : `while it has ${sev === 'disaster' ? 'a Disaster problem' : sev === 'high' ? 'a High or Disaster problem' : `a problem of ${SEV_LABEL[['', 'information', 'warning', 'average'].indexOf(sev)]} or worse`}`,
   ].filter(Boolean);
@@ -503,17 +506,31 @@ export function zabbixFields(draft, onName) {
 
 // ---- Settings → Sources -----------------------------------------------------------------
 
-const DOWN_DEFAULT = { tag: 'scope:availability', interfaces: true, severity: 'none' };
+const DOWN_DEFAULT = { tag: 'scope:availability', names: [], interfaces: true, severity: 'none' };
+const NAME_EXAMPLE = 'Unavailable by ICMP ping';
 
 export function zabbixServerForm(s, { first = false, onSaved, onCancel }) {
   const d = { name: s?.name ?? (first ? 'Zabbix' : ''), url: s?.url ?? '', token: '', ignoreTls: Boolean(s?.ignoreTls), down: { ...DOWN_DEFAULT, ...s?.down } };
   const down = d.down;
   const tagOn = h('input', { type: 'checkbox', checked: Boolean(down.tag), onchange: (e) => { down.tag = e.target.checked ? tagInput.value.trim() || DOWN_DEFAULT.tag : ''; tagInput.disabled = !e.target.checked; if (e.target.checked) tagInput.value = down.tag; } });
   const tagInput = h('input', { class: 'zbx-tag-input', value: down.tag || DOWN_DEFAULT.tag, disabled: !down.tag, spellcheck: false, 'aria-label': 'Problem tag', oninput: (e) => { down.tag = e.target.value.trim(); } });
+  down.names = [...(down.names ?? [])];
+  const namesOf = (text) => text.split('\n').map((x) => x.trim()).filter(Boolean);
+  const namesOn = h('input', { type: 'checkbox', checked: down.names.length > 0, onchange: (e) => {
+    namesInput.disabled = !e.target.checked;
+    if (e.target.checked && !namesOf(namesInput.value).length) namesInput.value = NAME_EXAMPLE;
+    down.names = e.target.checked ? namesOf(namesInput.value) : [];
+    if (e.target.checked) namesInput.focus();
+  } });
+  const namesInput = h('textarea', { class: 'zbx-names-input', rows: 3, disabled: !down.names.length, spellcheck: false, placeholder: NAME_EXAMPLE, 'aria-label': 'Problem names, one per line', oninput: (e) => { down.names = namesOf(e.target.value); } });
+  namesInput.value = down.names.join('\n');
   const downBox = h('fieldset', { class: 'zbx-down' },
     h('legend', null, 'A host is down'),
     h('label', { class: 'check' }, tagOn, h('span', null, 'while it has an open problem tagged'), tagInput),
-    h('small', null, 'Zabbix’s own templates tag the triggers that mean a host is gone (Unavailable by ICMP ping, Zabbix agent is not available, No SNMP data collection) with scope:availability. A tag name alone (scope) matches any value.'),
+    h('small', null, 'Zabbix’s own templates tag the triggers that mean a host is gone (Unavailable by ICMP ping, Zabbix agent is not available, No SNMP data collection) with scope:availability, but some interface problems carry it too. A tag name alone (scope) matches any value.'),
+    h('label', { class: 'check' }, namesOn, h('span', null, 'while it has an open problem named')),
+    h('div', { class: 'zbx-names-field' }, namesInput),
+    h('small', null, 'One name per line, as Zabbix shows it on the host’s page; not case-sensitive, and * stands for anything (Interface *: Link down). Untick the tag above to go by these names alone.'),
     h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: down.interfaces, onchange: (e) => { down.interfaces = e.target.checked; } }), h('span', null, 'when Zabbix can’t reach its interfaces')),
     h('small', null, 'Only hosts Zabbix polls (passive agent, SNMP, IPMI or JMX interfaces) can be unreachable; one checked by an active agent or by ping alone shows Unknown and never counts.'),
     h('div', { class: 'zbx-sev-field' }, h('span', null, 'while it has an open problem of'),

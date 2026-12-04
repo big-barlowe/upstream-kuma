@@ -139,15 +139,30 @@ The pulse only shows while the monitor is up; a down monitor already shows red.
 
 **Monitor down** is built in and always severe: a monitor fails its check (after its retries) while everything it depends on is up. One alert names it and lists every monitor cut off beneath it, reminders follow if the monitor has a reminder interval, and a resolved alert is sent when it comes back up. You can rename it, and turn the resolved alerts off.
 
-**+ Add definition** adds a **value** definition: it watches a value on the SNMP and Zabbix monitors with certain tags, and a monitor has an open problem while a test on that value holds. Start from a ready-made one (*UPS on battery*, *UPS battery low*, *UPS on bypass*, *CPU busy*, *Disk almost full*, *Memory almost full*) or **Custom**, an empty one where you choose what to read, and change anything:
+**+ Add definition** adds a **value** definition: it watches something monitors measure, and a monitor has an open problem while a test on it holds. Start from a ready-made one (*UPS on battery*, *UPS battery low*, *UPS on bypass*, *CPU busy*, *Disk almost full*, *Memory almost full*, *Certificate expiring*, *Domain expiring*, *Slow response*) or **Custom**, an empty one where you choose what to read, and change anything. (The quickest way is usually from the monitor itself: see [Readings](#readings) below.)
 
-- **For monitors tagged**: pills (any/all) or an **Advanced** expression, like a rule. No tags means every SNMP and Zabbix monitor. The ready-made UPS definitions pick a tag called *UPS* if you have one.
-- **Readings**: where to find the value. Different makes report the same thing in different places, so a definition can have several readings, and each monitor uses the **first one it answers**. *UPS on battery*, for instance, reads the standard UPS-MIB first (most UPS network cards, including Eaton, Tripp Lite and Vertiv), then APC's, Eaton's and CyberPower's own values. A reading is an OID, a Zabbix item key, or CPU load, memory use or the fullest disk from what the SNMP or Zabbix check already collects, with a test: *is one of* / *is none of* some values, or *at least*, *above*, *at most*, *below* a number. When the MIB library knows the OID, its values are listed by name to tick. A reading can also be kept to one model of device or to certain monitors (see picking a value, below).
+- **For these monitors**: monitors picked by name.
+- **And monitors by tag**: pills (any/all), or an **Advanced** expression like Flows' filter, which can also name monitor types: `Web & !Staging`, `type:dns`, `Home & type:snmp`. It adds to the monitors picked by name. With neither, the definition watches every monitor its readings fit: every SNMP and Zabbix monitor for CPU, every HTTPS monitor for a certificate, every monitor for response time. Picked monitors that were deleted since, or deleted tags, match nothing; a definition never quietly widens to everything. The ready-made UPS definitions pick a tag called *UPS* if you have one.
+- **Readings**: what to read, and the test that makes it a problem. A reading is one of:
+  - on any monitor: its **response time** (ms) or its check's **message** (the text on its card);
+  - HTTP(S): the **status code**, the **response size**, the **days left** on its certificate or domain (see [Certificate and domain expiry](#certificate-and-domain-expiry));
+  - DNS: the **answer** (its records);
+  - Home Assistant: the entity's **state**, or any of its **attributes** by name (`battery_level`);
+  - Minecraft: **players online**, the **server version**;
+  - SNMP and Zabbix: **CPU load**, **memory use**, the **fullest disk**, a **disk by name** (`/var`), **uptime** (hours);
+  - SNMP: any value by its **OID**, or an **interface** by name: its status, traffic in or out (Mbit/s) or utilization (%);
+  - Zabbix: any **item** by its key.
+
+  The test is a threshold for a number (*at least*, *above*, *at most*, *below*), or for text and numbers alike *is one of* / *is none of* some values (exact, any case) or *contains* / *doesn't contain* some text. A DNS answer *is one of* a value if any of its records is. A number test on something that isn't a number right now (a sensor that says *unavailable*) counts as can't be read, not as OK. When the MIB library knows an OID, its values are listed by name to tick. Different makes report the same thing in different places, so a definition can have several readings, and each monitor uses the **first one that fits it and that it answers**: *UPS on battery*, for instance, reads the standard UPS-MIB first (most UPS network cards, including Eaton, Tripp Lite and Vertiv), then APC's, Eaton's and CyberPower's own values. A reading can also be kept to one model of device or to certain monitors (see picking a value, below).
 - **Open after N checks in a row**: more than 1 rides out short blips, such as a UPS self-test.
 - **Include downstream monitors in the alert**: nothing below it is marked down (they keep being checked), but its alert lists them, so you know what's at risk. Handy for a UPS on battery.
 - **Send a resolved alert when it clears.**
 
-Each definition's card shows which monitors it watches and how many problems are open. A monitor's own page has a **Monitored data** section near the bottom, listing every definition that reads it: which reading it answered (and the OID's name), the value now, what opens the problem, and whether it's open. The value it reads also shows under **Values** on the page, beside the ones added with **+ Page**, marked with its definition. If a device stops answering a value while its problem is open, the problem stays open until a reading says otherwise. Deleting a definition also deletes the rules that only alert about it. A tagged monitor that is neither SNMP nor Zabbix can't be read at all.
+Each definition's card shows which monitors it watches and how many problems are open.
+
+### Readings
+
+A monitor's page has a **Readings** card listing everything its check measures, with its value now and the problem definitions that watch it (open or OK). **+ Problem** on a row makes it a problem definition on the spot: the test (a threshold, or the text it is, isn't or contains; *+ "…" (now)* adds the text it reads now), then either **a new problem definition**, with a name and severity, for **only this monitor**, the **monitors tagged like it** or **every monitor it can read**, or an existing definition to add the reading to (it then watches this monitor too, if it didn't). **More options…** opens the full form with all of that filled in. Interfaces and Home Assistant attributes are folded away until opened. Definitions reading something not on the card (an OID or Zabbix item) are listed under it. On SNMP and Zabbix pages, a value pinned with **+ Page** shows under **Values**, beside the ones definitions read, marked with its definition. If a device stops answering a value while its problem is open, the problem stays open until a reading says otherwise. Deleting a definition also deletes the rules that only alert about it. A definition only watches the monitors one of its readings fits (a CPU definition leaves websites alone); a monitor it picks that none of them fits is listed apart on its card.
 
 **Picking a value.** A tagged monitor that answers none of a definition's readings is listed as **can't be read**, on the definition's card and on the monitor's page, with **Pick a value**. That opens the monitor's *All data* with a banner saying what you're looking for. Find the value (searching helps), press **+ Problem** on its row, and choose:
 
@@ -156,7 +171,7 @@ Each definition's card shows which monitors it watches and how many problems are
 - **Use it for**: any device that answers it (it goes last, after the existing readings), only devices of this model (same `sysObjectID`), or only this monitor.
 - **Add it to**: an existing definition, or a **new problem definition**, which opens the definition form with that reading and the monitor's tags filled in.
 
-**+ Problem** works on any row of *All data*, not only when picking, so it's also the way to alert on a value no ready-made definition covers.
+**+ Problem** works on any row of *All data*, not only when picking, so it's also the way to alert on a value no ready-made definition covers. The dialog is the same as the Readings card's.
 
 The **Alerts** page starts with **Unresolved**: every monitor that is down and every open problem, most severe first. Filter it by severity and by tag (pills or an expression). A problem on a monitor that isn't up shows its last known value. Below that is every alert that was sent, and which channels delivered it.
 
@@ -210,7 +225,7 @@ The notifications go through the phone's own push service (Apple's for iPhones, 
 
 | Type | Checks |
 |---|---|
-| HTTP(S) | Status code in the accepted list (default `200-299`), optionally a keyword in the body. Follows redirects. |
+| HTTP(S) | Status code in the accepted list (default `200-299`), optionally a keyword in the body. Follows redirects. Also reads the site's certificate and when its domain expires (see [Certificate and domain expiry](#certificate-and-domain-expiry)). |
 | TCP port | A TCP connection opens. |
 | Ping | ICMP echo reply. |
 | DNS | A record resolves (optionally against a specific resolver / expected value). SRV records read as `target:port`. |
@@ -220,6 +235,15 @@ The notifications go through the phone's own push service (Apple's for iPhones, 
 | Zabbix | A host your Zabbix server already monitors: Zabbix keeps checking it, and Upstream Kuma reads what Zabbix found. See [Zabbix](#zabbix). |
 | Push | Something calls `/api/push/<token>` at least once per interval. Add `?status=down&msg=…` to report a failure, `&ping=123` to record a time. |
 | Group | Nothing; it's a folder. |
+
+### Certificate and domain expiry
+
+Every HTTP(S) check also reads, for the monitor's page (**Certificate & domain**) and its details panel in Flows:
+
+- **The TLS certificate** of an `https://` address (or the first `https://` one it's redirected to): when it expires and how many days are left, who issued it, the names it covers and when it was issued. It's read with every check that gets an answer, so a renewal shows within a check. A certificate that has already expired fails the check (unless the monitor ignores certificate errors).
+- **The domain's registration**: when the domain the address is under expires and with which registrar. It's asked of the domain's registry over RDAP (the registries' own service, found through IANA's list), or whois for the few registries without it, at most twice a day per domain however many monitors share it. Only the registered domain is asked about (`example.co.uk` for `shop.example.co.uk`), never the full address. Addresses (`192.168.1.20`) and private names (`.local`, `.lan`, `.home.arpa`, `.internal`…) are never looked up. Some registries don't publish expiry dates (`.de`, for one); the page says so.
+
+Neither changes whether the monitor is up. To be told before something expires, add the ready-made **Certificate expiring** (fewer than 14 days left) or **Domain expiring** (fewer than 30) problem definition in Settings → Problem definitions, and change the days or the tags as you like; a notification rule then sends it like any other problem.
 
 ### SNMP MIBs
 
@@ -251,7 +275,8 @@ If Zabbix already monitors your hosts, Upstream Kuma can show them without check
 
 **When a host is down** is the server's rule, for all its hosts: **Edit** on the server in Settings → Sources, under *A host is down*. Any one of these is enough:
 
-- **while it has an open problem tagged** `scope:availability` (on by default). Zabbix's own templates put that tag on the triggers that mean a host is gone, such as *Unavailable by ICMP ping*, *Zabbix agent is not available* and *No SNMP data collection*, so this works whichever way Zabbix checks the host. Give another tag if your triggers use one; a tag name alone (`scope`) matches any value.
+- **while it has an open problem tagged** `scope:availability` (on by default). Zabbix's own templates put that tag on the triggers that mean a host is gone, such as *Unavailable by ICMP ping*, *Zabbix agent is not available* and *No SNMP data collection*, so this works whichever way Zabbix checks the host. Give another tag if your triggers use one; a tag name alone (`scope`) matches any value. Some templates put the same tag on problems that don't mean the host is gone (an interface's errors or link), so if that's too broad, untick it and name the problems instead:
+- **while it has an open problem named** one of a list (off by default), one name per line as Zabbix shows it on the host's page: *Unavailable by ICMP ping*, *Zabbix agent is not available*. Not case-sensitive, and `*` stands for anything (*Interface \*: Link down*).
 - **when Zabbix can't reach its interfaces** (on by default): its passive agent, SNMP, IPMI or JMX interfaces stop answering. Hosts Zabbix only checks with an active agent or by ping have no such interface, show *Unknown* in the host list, and never count this way; the tag above covers them.
 - **while it has an open problem of** a severity you pick (off by default).
 

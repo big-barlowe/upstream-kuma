@@ -134,7 +134,8 @@ export function fmtPct(v) {
 }
 
 export function fmtMs(v) {
-  return v == null ? '—' : `${Math.round(v)} ms`;
+  if (v == null) return '—';
+  return `${v < 10 && !Number.isInteger(v) ? Math.round(v * 10) / 10 : Math.round(v)} ms`;
 }
 
 let toastHost;

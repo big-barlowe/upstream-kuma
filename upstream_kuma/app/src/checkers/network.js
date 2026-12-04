@@ -62,7 +62,7 @@ export async function checkDns(monitor) {
     return JSON.stringify(r);
   });
   if (expected && !flat.some((v) => v.includes(expected))) {
-    return { ok: false, ping, msg: `Expected "${expected}", got ${flat.join(', ') || 'nothing'}` };
+    return { ok: false, ping, msg: `Expected "${expected}", got ${flat.join(', ') || 'nothing'}`, data: { records: flat.slice(0, 50) } };
   }
-  return { ok: true, ping, msg: flat.slice(0, 3).join(', ') };
+  return { ok: true, ping, msg: flat.slice(0, 3).join(', '), data: { records: flat.slice(0, 50) } };
 }

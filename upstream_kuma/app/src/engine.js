@@ -2,7 +2,7 @@ import { Graph } from './graph.js';
 import { DOWN, UP, PENDING, BLOCKED, PAUSED, STATUS_NAMES } from './status.js';
 import { log } from './config.js';
 import { matchRules, SEVERITIES } from '../public/js/rules.js';
-import { evaluate, inScope, probeOids, readable } from './problems.js';
+import { evaluate, watches, watcher, probeOids, readable } from './problems.js';
 import { zabbixHub } from './zabbix.js';
 import { haLookup } from './checkers/homeassistant.js';
 import { resourceValues, RESOURCE_EVERY } from './resources.js';
@@ -158,6 +158,7 @@ export class Engine {
   // monitors are re-evaluated straight away (their gate may have moved).
   // `by`: who made the change, named in the events it logs ("Paused by …").
   reload(changed = [], { by = null } = {}) {
+    this.watchCache = null;
     const list = this.store.listMonitors();
     const fresh = new Map(list.map((m) => [m.id, m]));
     const added = [];
@@ -231,6 +232,7 @@ export class Engine {
   // Mark UI-visible state as changed without touching any monitor (e.g. an
   // icon finished downloading).
   touch() {
+    this.watchCache = null;
     this.version++;
   }
 
@@ -713,15 +715,24 @@ export class Engine {
 
   // ---- value problems -----------------------------------------------------
 
-  // The value problems that watch `m`: by its tags, and only SNMP and
-  // Zabbix monitors can be read.
+  // The value problems that watch `m`: in their scope, and one of their
+  // readings fits it. Every check of every monitor asks, so the definitions,
+  // their scope tests and the tag map are kept until the configuration
+  // changes (reload(), touch(), forgetProblem() drop them).
   #watching(m) {
     if (!readable(m)) return [];
-    const problems = this.store.listProblems().filter((p) => p.kind === 'value');
-    if (!problems.length) return [];
-    const tags = this.store.listTags();
-    const mine = this.store.monitorTagMap().get(m.id) ?? [];
-    return problems.filter((p) => inScope(p, mine, tags));
+    if (!this.watchCache) {
+      const problems = this.store.listProblems().filter((p) => p.kind === 'value');
+      const tags = problems.length ? this.store.listTags() : [];
+      this.watchCache = {
+        list: problems.map((p) => ({ p, test: watcher(p, tags) })),
+        tagMap: problems.length ? this.store.monitorTagMap() : new Map(),
+      };
+    }
+    const { list, tagMap } = this.watchCache;
+    if (!list.length) return [];
+    const mine = tagMap.get(m.id) ?? [];
+    return list.filter((x) => x.test(m, mine)).map((x) => x.p);
   }
 
   #saveState(x) {
@@ -744,7 +755,7 @@ export class Engine {
     for (const p of watching) {
       // the probe itself failed: no news either way
       if (m.type === 'snmp' && !result.probe && p.config.readings.some((r) => r.source === 'oid')) continue;
-      const r = evaluate(p, result, m);
+      const r = evaluate(p, result, m, this.now());
       const key = `${p.id}:${m.id}`;
       let x = this.pstate.get(key);
       if (!x) {
@@ -780,6 +791,7 @@ export class Engine {
 
   // Forget a deleted problem's state (the store cascades on its own).
   forgetProblem(problemId) {
+    this.watchCache = null;
     for (const [key, x] of this.pstate ?? []) if (x.problemId === problemId) this.pstate.delete(key);
     this.version++;
   }
@@ -807,7 +819,7 @@ export class Engine {
     for (const x of this.pstate?.values() ?? []) {
       const p = byId.get(x.problemId);
       const m = this.monitors.get(x.monitorId);
-      if (x.state !== 'open' || !p || !m?.active || !inScope(p, tagMap.get(m.id) ?? [], tags)) continue;
+      if (x.state !== 'open' || !p || !m?.active || !watches(p, m, tagMap.get(m.id) ?? [], tags)) continue;
       out.push({ problemId: p.id, monitorId: m.id, severity: p.severity, since: x.since, value: x.value, stale: this.runtime.get(m.id).status !== UP });
     }
     return out;
