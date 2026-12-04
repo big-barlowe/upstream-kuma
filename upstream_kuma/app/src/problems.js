@@ -305,7 +305,7 @@ export function availableReadings(m, snap, last = {}, now = Date.now()) {
         add({ source: 'uptime' });
         // the System Monitor's other sensors (the four above are CPU, memory, disks, uptime)
         for (const x of data.sensors ?? []) {
-          if (/^(processor_use|memory_usage|disk_usage(_.*)?|last_boot)$/.test(x.key)) continue;
+          if (/^(processor_use|memory_usage|disk_usage(_.*)?|last_boot|uptime)$/.test(x.key)) continue;
           add({ source: 'sensor', key: x.id, label: x.name }, 'System Monitor');
         }
         for (const key of Object.keys(data.homeassistant.facts ?? {})) add({ source: 'fact', key }, 'Home Assistant');

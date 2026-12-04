@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.32.1
+
+- Home Assistant's uptime also comes from System Monitor's **Uptime** sensor (`sensor.system_monitor_uptime`), which is what some Home Assistant versions call *Last boot*; either one will do, and the note about enabling it names both.
+
 ## 0.32.0
 
 - **Home Assistant's machine comes from its System Monitor integration**, not from Home Assistant's admin-only hardware status, so the source's token no longer needs to be an administrator's. CPU, memory, every disk and uptime are its *Processor use*, *Memory usage*, *Disk usage* and *Last boot* sensors; when one is missing the page says what to enable (*Enable Last boot (sensor.system_monitor_last_boot) in the System Monitor integration*). Its other sensors you've enabled (swap, load, temperature, network…) show on the page too, and each is a reading for problem definitions.

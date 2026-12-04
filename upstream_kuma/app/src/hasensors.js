@@ -7,12 +7,22 @@
 export const PREFIX = 'sensor.system_monitor_';
 // What the instance's Resources need, by the System Monitor sensor's key
 // (entity id after the prefix, as Home Assistant names them by default).
+// `also`: the same sensor under another name (Home Assistant versions differ:
+// the boot time is "Last boot" in some, "Uptime" in others).
 export const NEEDED = [
   { key: 'processor_use', name: 'Processor use', for: 'CPU' },
   { key: 'memory_usage', name: 'Memory usage', for: 'memory' },
   { key: 'disk_usage', name: 'Disk usage /', for: 'disk' },
-  { key: 'last_boot', name: 'Last boot', for: 'uptime' },
+  { key: 'uptime', name: 'Uptime', for: 'uptime', also: [{ key: 'last_boot', name: 'Last boot' }] },
 ];
+const keysOf = (n) => [n.key, ...(n.also ?? []).map((x) => x.key)];
+// the boot time: a timestamp (both names), or a duration in some unit
+const DURATION = { s: 1, sec: 1, min: 60, h: 3600, d: 86400 };
+function bootTime(x, now) {
+  if (!x || x.dead || x.value == null) return NaN;
+  if (typeof x.value === 'number') return DURATION[x.unit] ? now - x.value * DURATION[x.unit] * 1000 : NaN;
+  return Date.parse(x.value);
+}
 const UPDATES = {
   'update.home_assistant_core_update': 'Core update',
   'update.home_assistant_operating_system_update': 'OS update',
@@ -45,7 +55,7 @@ export async function readStates(connId, get, now = Date.now()) {
     const all = await get('/api/states');
     const states = (all ?? []).filter((s) => isSysmon(s) || UPDATES[s.entity_id]);
     const keys = new Set(states.filter(isSysmon).map(keyOf));
-    found.set(connId, { at: now, ids: states.map((s) => s.entity_id), missing: NEEDED.some((n) => !keys.has(n.key)) });
+    found.set(connId, { at: now, ids: states.map((s) => s.entity_id), missing: NEEDED.some((n) => !keysOf(n).some((k) => keys.has(k))) });
     return states;
   }
   const got = await Promise.all(f.ids.map((id) => get(`/api/states/${encodeURIComponent(id)}`).catch((err) => {
@@ -77,16 +87,17 @@ export function fromStates(states, now = Date.now()) {
   // every mount's usage: "Disk usage /" -> "/", "Disk usage /media" -> "/media"
   const disks = sensors.filter((x) => /^disk_usage(_|$)/.test(x.key) && number(x.value) != null)
     .map((x) => ({ name: x.name.replace(/^Disk usage\s*/i, '') || '/', value: Math.round(Number(x.value) * 10) / 10 }));
-  const bootAt = Date.parse(byKey.get('last_boot')?.value ?? '');
+  const bootAt = [byKey.get('uptime'), byKey.get('last_boot')].map((x) => bootTime(x, now)).find(Number.isFinite) ?? NaN;
   const any = sensors.length > 0;
   const notes = [];
   if (!any) {
     notes.push(`Add the System Monitor integration (Settings → Devices & services) and enable its ${NEEDED.map((n) => n.name).join(', ')} sensors, for this machine’s CPU, memory, disk and uptime`);
   } else {
     for (const n of NEEDED) {
-      const x = byKey.get(n.key);
-      if (!x) notes.push(`Enable ${n.name} (${PREFIX}${n.key}) in the System Monitor integration, for its ${n.for}`);
-      else if (x.dead) notes.push(`${n.name} (${x.id}) is ${x.value ?? 'unavailable'} in Home Assistant`);
+      const x = keysOf(n).map((k) => byKey.get(k)).find(Boolean);
+      const names = [n, ...(n.also ?? [])].map((y) => `${y.name} (${PREFIX}${y.key})`).join(' or ');
+      if (!x) notes.push(`Enable ${names} in the System Monitor integration, for its ${n.for}`);
+      else if (x.dead) notes.push(`${x.name} (${x.id}) is ${x.value ?? 'unavailable'} in Home Assistant`);
     }
   }
   return {

@@ -46,11 +46,16 @@ test('System Monitor sensors: the machine, the rest, updates, and what to enable
   assert.deepEqual(some.notes, [
     'Enable Processor use (sensor.system_monitor_processor_use) in the System Monitor integration, for its CPU',
     'Memory usage (sensor.system_monitor_memory_usage) is unavailable in Home Assistant',
-    'Enable Last boot (sensor.system_monitor_last_boot) in the System Monitor integration, for its uptime',
+    'Enable Uptime (sensor.system_monitor_uptime) or Last boot (sensor.system_monitor_last_boot) in the System Monitor integration, for its uptime',
   ]);
   assert.deepEqual([some.summary.cpu, some.summary.memory, some.summary.uptime], [null, null, null]);
   // no System Monitor at all
-  assert.match(fromStates([st('light.kitchen', 'on', 'Kitchen')]).notes[0], /^Add the System Monitor integration \(Settings → Devices & services\) and enable its Processor use, Memory usage, Disk usage \/, Last boot sensors/);
+  assert.match(fromStates([st('light.kitchen', 'on', 'Kitchen')]).notes[0], /^Add the System Monitor integration \(Settings → Devices & services\) and enable its Processor use, Memory usage, Disk usage \/, Uptime sensors/);
+  // the boot time named Uptime (as some Home Assistant versions do), or a duration
+  const up = (state, unit) => fromStates([...SYSMON().filter((s) => !s.entity_id.endsWith('last_boot')), st('sensor.system_monitor_uptime', state, 'System Monitor Uptime', unit)], NOW);
+  assert.equal(up(new Date(NOW - 5 * 3600000).toISOString()).summary.uptime, 5 * 3600);
+  assert.deepEqual(up(new Date(NOW - 5 * 3600000).toISOString()).notes, []);
+  assert.equal(up(2.5, 'd').summary.uptime, 2.5 * 86400);
   // renamed entity ids still count, by their System Monitor name
   const renamed = fromStates([st('sensor.pi_cpu', 9, 'System Monitor Processor use', '%')]);
   assert.equal(renamed.summary.cpu, 9);

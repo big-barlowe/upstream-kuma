@@ -204,7 +204,7 @@ const pct = (v) => `${Math.round(v * 10) / 10}%`;
 const UPDATE_FACTS = ['Core update', 'OS update', 'Supervisor update'];
 const HOST_FACTS = ['Version', 'Installation type', 'Operating system', 'Board', 'Architecture', 'Hostname', 'Kernel', 'Virtualization', 'Supervisor', 'Healthy', 'Supported', 'Python version', 'Time zone', 'Database', 'Database size'];
 // the System Monitor sensors the Resources meters already show
-const MAIN = /^(processor_use|memory_usage|disk_usage(_.*)?|last_boot)$/;
+const MAIN = /^(processor_use|memory_usage|disk_usage(_.*)?|last_boot|uptime)$/;
 const sensorText = (x) => (x.value == null ? (x.dead ? 'unavailable' : '—')
   : `${typeof x.value === 'number' ? Math.round(x.value * 100) / 100 : x.value}${!x.unit ? '' : x.unit === '%' ? '%' : ` ${x.unit}`}`);
 // "8 GiB" from 8192 (MiB), "116.7 GiB"
